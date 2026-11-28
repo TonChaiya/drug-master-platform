@@ -75,7 +75,7 @@ references/templates/ แม่แบบ DrugCat เปล่าที่อน�
 
 Production บน Vercel/TiDB Cloud ใช้ independent accepted dataset สำหรับ TMT และ Excel import แยกสำหรับ TTMT. Combined Dataset Release ต้องได้รับอนุมัติแยกก่อนเปิดใช้.
 
-Production checkpoint ล่าสุดคือ v0.8.24 และ migration `0021`. แผนหกระยะปิดแล้วตามข้อจำกัดที่บันทึกไว้ เจ้าของอนุมัติทิศทาง TMT Architecture Replacement เมื่อ 2026-11-28 และยังไม่ได้เริ่ม Stage 00–07. ดู [สถานะและหลักฐานล่าสุด](docs/PROJECT_STATUS.md#tmt-architecture-replacement-checkpoint).
+Production checkpoint ล่าสุดคือ v0.8.24 และ migration `0021`. แผนหกระยะปิดแล้วตามข้อจำกัดที่บันทึกไว้ [ผลตรวจ Stage 00](docs/TMT_ARCHITECTURE_DEPENDENCY_AUDIT.md) พร้อมให้เจ้าของทบทวนก่อนเริ่ม Stage 01. ดู [สถานะและหลักฐานล่าสุด](docs/PROJECT_STATUS.md#tmt-architecture-replacement-checkpoint).
 
 รายการ hardening และงานที่ยังต้องติดตามไม่ได้ถือว่าผ่านทั้งหมด ดูสถานะที่ตรวจล่าสุดใน
 [Phase 6 closure checkpoint](docs/PROJECT_STATUS.md#phase-6-verification-and-closure) และ runbook/checklist ใน [docs/OPERATIONS.md](docs/OPERATIONS.md)
