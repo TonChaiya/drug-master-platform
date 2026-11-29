@@ -44,13 +44,15 @@ Codex, Claude Code และ agent อื่นใช้ [ลำดับกา�
 pnpm install
 cp .env.example .env.local
 pnpm keys:generate      # คัดลอกค่าที่ได้ไปใส่ .env.local
-pnpm db:migrate
+pnpm db:bootstrap:local --env-file '<absolute path to local operator env>' --confirm-db drug_master_platform_architecture_dev
 pnpm bootstrap:admin    # รหัสผ่านสุ่ม แสดงครั้งเดียว
 pnpm dev                # http://localhost:3000
 ```
 
 `.env.local` ต้องมีอย่างน้อย `DB_*`, `SESSION_SECRET` และ `APP_ENCRYPTION_KEY`
 ถ้า `pnpm` ไม่อยู่ใน PATH: `corepack enable pnpm`
+
+สำหรับฐาน MySQL 8.4 local ที่แยกและว่าง ให้ใช้ [baseline ติดตั้งใหม่](docs/DEVELOPMENT.md#local-fresh-install-baseline). ฐานเดิมและ TiDB ใช้ migration และ journal ตาม runbook เดิม
 
 รายละเอียดทั้งหมดอยู่ใน [docs/OPERATIONS.md](docs/OPERATIONS.md#4-การติดตั้งและใช้งาน)
 
@@ -75,7 +77,7 @@ references/templates/ แม่แบบ DrugCat เปล่าที่อน�
 
 Production บน Vercel/TiDB Cloud ใช้ independent accepted dataset สำหรับ TMT และ Excel import แยกสำหรับ TTMT. Combined Dataset Release ต้องได้รับอนุมัติแยกก่อนเปิดใช้.
 
-Production checkpoint ล่าสุดคือ v0.8.24 และ migration `0021`. แผนหกระยะปิดแล้วตามข้อจำกัดที่บันทึกไว้ [ผลตรวจ Stage 00](docs/TMT_ARCHITECTURE_DEPENDENCY_AUDIT.md) พร้อมให้เจ้าของทบทวนก่อนเริ่ม Stage 01. ดู [สถานะและหลักฐานล่าสุด](docs/PROJECT_STATUS.md#tmt-architecture-replacement-checkpoint).
+Production baseline คือ v0.8.36 และ migration `0022`. หน้า `/mappings` รองรับการยืนยันรายการรอตรวจสอบครั้งละไม่เกิน 100 รายการ. แผนหกระยะปิดแล้วตามข้อจำกัดที่บันทึกไว้ ส่วน Stage 07 เตรียม baseline สำหรับติดตั้งใหม่และ [ทะเบียน legacy ที่รออนุมัติ](docs/TMT_LEGACY_RETIREMENT.md). ดู [สถานะและหลักฐานล่าสุด](docs/PROJECT_STATUS.md#tmt-architecture-replacement-checkpoint).
 
 รายการ hardening และงานที่ยังต้องติดตามไม่ได้ถือว่าผ่านทั้งหมด ดูสถานะที่ตรวจล่าสุดใน
 [Phase 6 closure checkpoint](docs/PROJECT_STATUS.md#phase-6-verification-and-closure) และ runbook/checklist ใน [docs/OPERATIONS.md](docs/OPERATIONS.md)

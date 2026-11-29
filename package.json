@@ -13,6 +13,7 @@
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm check:agent-signature",
     "check:agent-signature": "node scripts/check-agent-signature.mjs",
     "db:migrate": "node scripts/migrate.mjs",
+    "db:bootstrap:local": "node scripts/bootstrap-database.mjs",
     "db:migrate:0018": "tsx scripts/migrate-0018-guarded.ts",
     "db:migrate:0019": "tsx scripts/migrate-0019-guarded.ts",
     "db:migrate:0020": "tsx scripts/migrate-0020-guarded.ts",

@@ -88,6 +88,18 @@ pnpm db:migrate
 - local migration verification ใช้ Laragon MySQL ได้
 - ห้าม rollback production แบบ ad-hoc; ใช้ approved maintenance window และแนวทางใน [OPERATIONS.md](OPERATIONS.md#migration)
 
+### Local fresh-install baseline
+
+Use [baseline 0022](../src/db/baseline/0022.sql) for a newly provisioned, empty, isolated MySQL 8.4 database with collation `utf8mb4_unicode_ci`. Use a schema-scoped account and an absolute path to a local operator env outside the checkout. Supply `DB_HOST=127.0.0.1`, `DB_PORT=3306`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` and `DB_SSL` (`true` if local TLS is configured and trusted, otherwise `false` for this loopback-only path).
+
+```powershell
+pnpm db:bootstrap:local --env-file C:\secure\dmp-architecture-dev.env --confirm-db drug_master_platform_architecture_dev
+```
+
+The command also accepts dedicated `drug_master_platform_stage07_*` fixture names. It requires a pre-created schema, checks that it has no tables, views, routines or events, and verifies the baseline and archived SQL against canonical LF hashes. After successful DDL and generation-zero pointer initialization it records the 22 original filenames and exact checkout hashes, as the existing runner does. Keep the same working-tree line endings for upgrades, especially on Windows. Provision the database and privileges separately and run on an unused local fixture with no other installer or writers connected. If DDL fails after it starts, retain the failure evidence and use a new disposable schema after review. Existing databases and TiDB retain the original upgrade path.
+
+Parity procedure: run the original migrations in order on an empty MySQL 8.4 fixture and the baseline on a separate empty fixture. Compare `SHOW CREATE TABLE` (allow equivalent charset spelling), column metadata, row counts, the initial TMT pointer and ordered journal filenames/hashes. Check that a second bootstrap refuses either populated schema and preserves their journals. Stage 07 ran the checks on a disposable MySQL 8.4.3 process using a named pipe with TCP disabled.
+
 ## Testing strategy
 
 - เริ่มจาก targeted tests ของ domain ที่เปลี่ยน ไม่ต้อง rerun ทุกอย่างทุก task

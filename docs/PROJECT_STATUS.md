@@ -5,7 +5,7 @@
 
 ## Current Production
 
-- v0.8.36 adds confirm-only bulk acknowledgement to the canonical Needs Review worklist. Selection and filtered preview span pages, with a limit of 100 records per confirmation. Current revision, catalog state, eligibility and facility scope are rechecked per record. The worklist reports confirmed, skipped and failed records and keeps the existing single-item action.
+- v0.8.36 (`8cbc750`) adds confirm-only bulk acknowledgement to the canonical Needs Review worklist. Selection and filtered preview span pages, with a limit of 100 records per confirmation. Current revision, catalog state, eligibility and facility scope are rechecked per record. The worklist reports confirmed, skipped and failed records and keeps the existing single-item action. The owner reported 10/10 UAT on the preceding v0.8.35.
 
 - v0.8.35 opens TMT details directly below the selected Standards search result on narrow layouts, with a close action that returns focus to the result. Wide layouts keep the side-by-side panel.
 
@@ -15,10 +15,11 @@
 
 - Stage 06 switched [Production](https://drug-master-platform.vercel.app) on 2026-11-29 to v0.8.32, app commit `d3db3b96dd911db365dbefff345fcc1c10f4f319`, Vercel deployment `dpl_429vUH6Xs2xFfeNomYenFjjFv1B1`. The active database is TiDB Cloud `drug-master-production / drug_master_platform`, journal through `0022`.
 - Active TMT `20261116`, Generation 1, dataset `05a78b7f-4493-43d0-945e-f001e78dcb72`, remains `validated_unverified`. Combined Dataset Release is OFF. Final parity preserved both user accounts, 3 facilities, 177 mappings, 558 catalog rows, 9,654 TTMT products and all 291 original audit rows alongside the 15 preparation audit rows. Login activity timestamps and the old maintenance control are operational differences.
-- Public health HTTP 200, database healthy and TLS required. Login page and access guards passed directly. Authenticated page rendering on the public host awaits a fresh login. Queue configuration is retained and no sync was started. The old system is kept under maintenance for rollback. See the [cutover record](OPERATIONS.md#stage-06-production-cutover). Stage 07 is pending separate approval.
+- Stage 06 directly verified public health HTTP 200, database healthy, TLS required, login page and access guards. Authenticated page rendering was pending a fresh login at that checkpoint. Queue configuration was retained and no sync was started at cutover. The old system was kept under maintenance for rollback. See the [cutover record](OPERATIONS.md#stage-06-production-cutover).
 
 ## TMT Architecture Replacement checkpoint
 
+- Stage 07 non-destructive preparation on `refactor/tmt-stage07-baseline` adds the local MySQL fresh-install baseline. Isolated MySQL 8.4.3 verified 72 tables, 774 columns and all 22 original migration journal hashes against historical replay. No application runtime or Production change. [Retirement inventory](TMT_LEGACY_RETIREMENT.md) awaits separate approval. [Retention, restore and live Incremental follow-up](OPERATIONS.md#post-cutover-recovery-and-incremental-readiness) remains open.
 - 2026-11-28: owner approved the [TMT Architecture Replacement Plan](TMT_ARCHITECTURE_REPLACEMENT_PLAN.md). The earlier six-phase roadmap remains closed with its recorded limitations and deferred backlog.
 - 2026-11-29: [Stage 00 dependency audit](TMT_ARCHITECTURE_DEPENDENCY_AUDIT.md) is recorded in branch commit `6b187f2`. It inventories the three writer paths, mixed read branches, consumer generation boundaries, and retirement dependencies.
 - 2026-11-29: Stage 01 branch application version `0.8.25` implements the [API and image policy](TMT_ARCHITECTURE_REPLACEMENT_PLAN.md#approved-replacement-rules) in the existing client. Synthetic fixtures cover all 18 endpoints, including 15 date-window requests, false-success rejection, transport/authentication and image variants. The provider's offset-free token timezone and allowable request volume still need confirmation before a release. No live upstream call or Production change was made.

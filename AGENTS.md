@@ -10,7 +10,7 @@
 3. [docs/SPEC.md](docs/SPEC.md) เฉพาะ domain ที่จะแก้
 4. [docs/OPERATIONS.md](docs/OPERATIONS.md) เฉพาะ runtime, deploy หรือ security ที่เกี่ยวข้อง
 5. [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) เมื่อทำงาน local, build, test หรือ deploy
-6. สำหรับงาน TMT ให้อ่าน [docs/TMT_ARCHITECTURE_REPLACEMENT_PLAN.md](docs/TMT_ARCHITECTURE_REPLACEMENT_PLAN.md) และคู่มือ `tmtapi_manual.pdf` (ไฟล์อ้างอิงในเครื่อง) จาก root ของโปรเจกต์
+6. สำหรับงาน TMT ให้อ่าน [แผนทดแทน TMT](docs/TMT_ARCHITECTURE_REPLACEMENT_PLAN.md) และใช้ `tmtapi_manual.pdf` สำหรับงานที่เกี่ยวกับสัญญา API; งาน Stage 07 อ้าง [ทะเบียน legacy](docs/TMT_LEGACY_RETIREMENT.md)
 
 เอกสารตามลำดับข้างต้นเป็น canonical truth ตามขอบเขตของแต่ละไฟล์ แผน TMT ระบุข้อกำหนดงานในอนาคต ให้ตรวจสถานะที่ PROJECT_STATUS.md ก่อนเริ่มงาน ส่วน
 `docs/UNIFIED_SYSTEM_IMPROVEMENT_PLAN.md` และ `docs/superpowers/**` เป็น roadmap/design/implementation history
@@ -79,6 +79,7 @@ error handling ที่กันข้อมูลหาย · ความป�
 - ห้ามใช้ port 3333 หรือ `jhcisdb` กับ dev/test/operational tooling ของแอป. Production operation ใช้ explicit external env และคำสั่ง guarded ตาม runbook เท่านั้น.
 - schema เปลี่ยนได้ผ่าน migration ใหม่เท่านั้น พร้อมโน้ต rollback ใน `docs/OPERATIONS.md`
   **ห้ามแก้ไฟล์ migration ที่ deploy ไปแล้วแม้แต่คอมเมนต์** (runner ตรวจ SHA-256)
+- รักษา path และ SHA-256 ของ migration ในคลังเดิมให้ตรงกับ journal. [Baseline ติดตั้งใหม่](docs/DEVELOPMENT.md#local-fresh-install-baseline) ใช้กับฐาน MySQL 8.4 แบบ local ที่แยกและว่างเท่านั้น
 - การส่งออกต้องยืนยันหัวตาราง 22 ช่องก่อนเขียน และเปิดไฟล์ผลลัพธ์ด้วยโปรแกรมอ่าน Excel จริงทุกครั้งที่แตะโค้ด Excel
 - ห้ามเปลี่ยนกฎ PRODUCTCAT, UPDATEFLAG หรือ ISED โดยไม่มีหลักฐานอ้างอิง
 - การเซ็น HMAC ฝั่ง Python (`agent/windows/tmt_agent/security.py`) กับฝั่ง Node
