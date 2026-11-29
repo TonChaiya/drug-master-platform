@@ -2,15 +2,25 @@ import { createHash } from "node:crypto";
 
 type EnvLike = Record<string, string | undefined>;
 
-export function tmtPreparationTarget(env: EnvLike = process.env): boolean {
+function canonicalTmtDatabaseTarget(env: EnvLike): boolean {
   const tenant = env.DB_USERNAME?.split(".")[0];
-  return env.TMT_PREPARATION_BOOTSTRAP_ENABLED === "1"
-    && env.VERCEL_ENV === "production"
-    && env.VERCEL_PROJECT_ID === "prj_j8090iSiEa1QiDViPqJOMlEX7WrU"
+  return env.VERCEL_ENV === "production"
     && env.DB_HOST === "gateway01.ap-southeast-1.prod.aws.tidbcloud.com"
     && env.DB_PORT === "4000" && env.DB_DATABASE === "drug_master_platform" && env.DB_SSL === "true"
     && !!tenant && createHash("sha256").update(tenant).digest("hex")
       === "a3b398df97e026f21e8a39877a4f68150c35b4f95757407c200ce464e8671c44";
+}
+
+export function tmtPreparationTarget(env: EnvLike = process.env): boolean {
+  return env.TMT_PREPARATION_BOOTSTRAP_ENABLED === "1"
+    && env.VERCEL_PROJECT_ID === "prj_j8090iSiEa1QiDViPqJOMlEX7WrU"
+    && canonicalTmtDatabaseTarget(env);
+}
+
+export function tmtCanonicalProductionTarget(env: EnvLike = process.env): boolean {
+  return env.TMT_CANONICAL_PRODUCTION_ENABLED === "1"
+    && env.VERCEL_PROJECT_ID === "prj_bfdUsRmmmulbd8HaOukOZj2MAibx"
+    && canonicalTmtDatabaseTarget(env);
 }
 
 export function tmtV2BrowserEnabled(env: EnvLike = process.env): boolean {
@@ -44,13 +54,15 @@ export function independentTmtDatasetsEnabled(env: EnvLike = process.env): boole
 export function tmtAtomicPublicationEnabled(env: EnvLike = process.env): boolean {
   return env.TMT_ATOMIC_PUBLICATION_ENABLED === "1" && independentTmtDatasetsEnabled(env)
     && !activeStandardReleaseEnabled(env) && (env.TMT_PREPARATION_BOOTSTRAP_ENABLED === "1"
-      ? tmtPreparationTarget(env) : env.VERCEL_ENV !== "production");
+      || env.TMT_CANONICAL_PRODUCTION_ENABLED === "1"
+      ? tmtPreparationTarget(env) || tmtCanonicalProductionTarget(env) : env.VERCEL_ENV !== "production");
 }
 
 export function tmtCandidateControlsEnabled(env: EnvLike = process.env): boolean {
   return env.TMT_CANDIDATE_OPERATIONS_ENABLED === "1"
     && env.VERCEL_ENV === "production"
-    && (env.TMT_PREPARATION_BOOTSTRAP_ENABLED !== "1" || tmtAtomicPublicationEnabled(env))
+    && (env.TMT_PREPARATION_BOOTSTRAP_ENABLED !== "1" && env.TMT_CANONICAL_PRODUCTION_ENABLED !== "1"
+      || tmtAtomicPublicationEnabled(env))
     && independentTmtDatasetsEnabled(env)
     && !activeStandardReleaseEnabled(env)
     && tmtV2BrowserEnabled(env) && tmtV2MappingEnabled(env) && tmtV2CatalogEnabled(env) && tmtV2ExportEnabled(env);

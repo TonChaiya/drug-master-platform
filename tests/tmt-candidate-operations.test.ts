@@ -22,6 +22,17 @@ const MANIFESTS = TMT_TABLES.map((t) => ({ tableName: t.targetTable, rowCount: 1
 const HASH = aggregateManifest(MANIFESTS);
 const RESULT = { affectedRows: 1 };
 
+test("explicit canonical production intent fails closed on unpinned and preview targets", () => {
+  const env = {
+    TMT_ATOMIC_PUBLICATION_ENABLED: "1", TMT_INDEPENDENT_DATASET_ENABLED: "1",
+    TMT_CANONICAL_PRODUCTION_ENABLED: "1", TMT_CANDIDATE_OPERATIONS_ENABLED: "1",
+    TMT_V2_BROWSER_ENABLED: "1", TMT_V2_MAPPING_ENABLED: "1", TMT_V2_CATALOG_ENABLED: "1", TMT_V2_EXPORT_ENABLED: "1",
+  };
+  assert.equal(feature.tmtAtomicPublicationEnabled({ ...env, VERCEL_ENV: "preview" }), false);
+  assert.equal(feature.tmtCandidateControlsEnabled({ ...env, VERCEL_ENV: "production" }), false);
+  assert.equal(feature.tmtCanonicalProductionTarget({ ...env, VERCEL_ENV: "production" }), false);
+});
+
 test("archived RegNo evidence is restricted to the specified Full candidate on the guarded preparation target", () => {
   const candidateId = "05a78b7f-4493-43d0-945e-f001e78dcb72";
   const job = { dataset_id: candidateId, base_dataset_id: candidateId, base_generation: 0, mode: "full", version: "20261116" };
