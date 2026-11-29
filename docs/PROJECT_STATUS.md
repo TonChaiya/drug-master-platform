@@ -5,6 +5,8 @@
 
 ## Current Production
 
+- v0.8.35 opens TMT details directly below the selected Standards search result on narrow layouts, with a close action that returns focus to the result. Wide layouts keep the side-by-side panel.
+
 - v0.8.34 automatically loads thumbnails one at a time after the user opens the TMT photo gallery. A failed thumbnail leaves the remaining images in the queue and can be retried individually. Previews and originals remain on demand.
 
 - v0.8.33 addresses oversized TMT image galleries. Upstream returned 27,512,326 bytes for TPU `108504`, exceeding the previous 16 MiB input cap before image parsing. The gallery returns references and loads each selected photo separately. The on-demand path preserves original images when safe and offers a bounded preview otherwise.

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { TmtLevelBadge } from "@/components/tmt/tmt-level-badge";
 import { TmtResultCard } from "@/components/tmt/tmt-result-card";
 import { Alert, Badge } from "@/components/ui/badge";
@@ -19,6 +19,13 @@ type SearchResponse = { ok?: boolean; rows?: TmtSearchResult[]; message?: string
 type DetailResponse = { ok?: boolean; detail?: TmtConceptDetail; message?: string };
 
 const LEVELS = ["subs", "vtm", "gp", "gpu", "gpp", "tp", "tpu", "tpp"] as const;
+const SPLIT_LAYOUT = "(min-width: 80rem)";
+
+function subscribeToSplitLayout(onChange: () => void) {
+  const media = window.matchMedia(SPLIT_LAYOUT);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
 
 export function resetTmtBrowserFilters() {
   return {
@@ -101,11 +108,38 @@ export function TmtBrowser({ mode = "compact", generation }: { mode?: "compact" 
   const [searchGeneration, setSearchGeneration] = useState(generation);
   const [rows, setRows] = useState<TmtSearchResult[]>([]);
   const [detail, setDetail] = useState<TmtConceptDetail | null>(null);
+  const [detailAnchor, setDetailAnchor] = useState<string | null>(null);
+  const [detailTarget, setDetailTarget] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const requestId = useRef(0);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const inlineDetail = useRef<HTMLElement | null>(null);
+  const detailId = useId();
+  const splitLayout = useSyncExternalStore(subscribeToSplitLayout, () => window.matchMedia(SPLIT_LAYOUT).matches, () => true);
   const advanced = mode === "advanced";
+
+  useEffect(() => {
+    if (splitLayout || !detailTarget) return;
+    inlineDetail.current?.focus({ preventScroll: true });
+    inlineDetail.current?.scrollIntoView({ block: "start" });
+  }, [detailAnchor, detailTarget, splitLayout]);
+
+  function resetDetail() {
+    setDetail(null);
+    setDetailAnchor(null);
+    setDetailTarget(null);
+    setDetailLoading(false);
+    setDetailError(null);
+  }
+
+  function closeDetail() {
+    requestId.current += 1;
+    resetDetail();
+    trigger.current?.focus();
+  }
 
   async function search(event?: FormEvent) {
     event?.preventDefault();
@@ -119,6 +153,7 @@ export function TmtBrowser({ mode = "compact", generation }: { mode?: "compact" 
     requestId.current = current;
     setLoading(true);
     setError(null);
+    resetDetail();
     const params = new URLSearchParams({ limit: "30" });
     if (advanced) {
       for (const [key, value] of [
@@ -142,7 +177,6 @@ export function TmtBrowser({ mode = "compact", generation }: { mode?: "compact" 
       if (!response.ok || !result.ok) throw new Error(result.message || "ค้นหาข้อมูล TMT ไม่สำเร็จ");
       setSearchGeneration(result.generation ?? generation);
       setRows(result.rows ?? []);
-      setDetail(null);
     } catch (cause) {
       if (current === requestId.current) setError(cause instanceof Error ? cause.message : "ค้นหาข้อมูล TMT ไม่สำเร็จ");
     } finally {
@@ -164,16 +198,22 @@ export function TmtBrowser({ mode = "compact", generation }: { mode?: "compact" 
     setStatus(filters.status);
     setEligibility(filters.eligibility);
     setRows([]);
-    setDetail(null);
+    resetDetail();
     setError(null);
     setLoading(false);
   }
 
-  async function openDetail(tmtId: string) {
+  async function openDetail(tmtId: string, button?: HTMLButtonElement) {
     const current = requestId.current + 1;
     requestId.current = current;
+    if (button) {
+      trigger.current = button;
+      setDetailAnchor(tmtId);
+    }
+    setDetailTarget(tmtId);
     setDetailLoading(true);
     setDetail(null);
+    setDetailError(null);
     setError(null);
     try {
       const response = await fetch(`/api/v1/tmt-v2/concepts/${encodeURIComponent(tmtId)}?depth=2&maxNodes=200`, { headers: searchGeneration ? { [TMT_GENERATION_HEADER]: searchGeneration } : {} });
@@ -182,11 +222,44 @@ export function TmtBrowser({ mode = "compact", generation }: { mode?: "compact" 
       if (!response.ok || !result.ok || !result.detail) throw new Error(result.message || "โหลดรายละเอียด TMT ไม่สำเร็จ");
       setDetail(result.detail);
     } catch (cause) {
-      if (current === requestId.current) setError(cause instanceof Error ? cause.message : "โหลดรายละเอียด TMT ไม่สำเร็จ");
+      if (current === requestId.current) setDetailError(cause instanceof Error ? cause.message : "โหลดรายละเอียด TMT ไม่สำเร็จ");
     } finally {
       if (current === requestId.current) setDetailLoading(false);
     }
   }
+
+  const detailContent = <>
+    {detailError ? <Alert tone="danger">{detailError}</Alert> : detailLoading ? <p role="status" className="type-help">กำลังโหลดรายละเอียด…</p> : !detail ? (
+      <EmptyState compact title="เลือกรายการเพื่อดูรายละเอียด" description="ข้อมูลจะเปิดในหน้านี้โดยไม่เปลี่ยนเส้นทางหรือบันทึกข้อมูล" />
+    ) : (
+      <div className="space-y-4">
+        <section>
+          <div className="flex flex-wrap items-center gap-2"><TmtLevelBadge level={detail.concept.level} /><span className="cell-code text-sm">{detail.concept.tmtId}</span></div>
+          <h2 className="mt-2 break-words text-sm font-semibold text-ink">{detail.concept.endpointFsn ?? detail.concept.conceptFsn}</h2>
+          <dl className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Values label="Concept FSN" value={detail.concept.conceptFsn} /><Values label="เวอร์ชันข้อมูล TMT" value={detail.concept.sourceVersion} /><Values label="ผู้ผลิต" value={detail.concept.manufacturer} /><Values label="สถานะ" value={statusLabel(detail.concept.status)} /></dl>
+        </section>
+
+        {detail.concept.level === "tpu" ? <TmtDrugImages key={detail.concept.tmtId} tpuid={detail.concept.tmtId} generation={searchGeneration} /> : null}
+        <Alert tone={detail.concept.mappingEligible ? "success" : "warning"} title={detail.concept.mappingEligible ? "พร้อมสำหรับการจับคู่" : "ยังไม่พร้อมสำหรับการจับคู่"}>{detail.concept.mappingEligibilityReason}</Alert>
+
+        {detail.masterTmt ? <section><h3 className="type-card-title">รายละเอียด MasterTMT</h3><dl className="mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-3"><Values label="ชื่อการค้า" value={detail.masterTmt.tradeName} /><Values label="ตัวยาสำคัญ" value={detail.masterTmt.activeIngredient} /><Values label="ความแรง" value={detail.masterTmt.strength} /><Values label="รูปแบบยา" value={detail.masterTmt.dosageForm} /><Values label="ปริมาณ" value={[detail.masterTmt.contentValue, detail.masterTmt.contentUnit].filter(Boolean).join(" ")} /><Values label="หน่วยจ่าย" value={detail.masterTmt.dispensingUnit} /></dl></section> : null}
+
+        <section><h3 className="type-card-title">ข้อมูลเสริมล่าสุด</h3><div className="mt-2 grid gap-3 sm:grid-cols-3"><Enrichment label="NLEM" item={detail.nlem} /><Enrichment label="ATC" item={detail.atc} /><Enrichment label="เลขทะเบียนยา" item={detail.regno} /></div></section>
+
+        {detail.warnings.length > 0 ? <Alert tone="warning" title="ข้อสังเกตคุณภาพข้อมูล"><ul className="list-inside list-disc">{detail.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></Alert> : null}
+
+        {detail.relatedTpu.length > 0 ? <section><h3 className="type-card-title">รายการ TPU ที่เกี่ยวข้อง</h3><div className="mt-2 grid gap-2 sm:grid-cols-2">{detail.relatedTpu.map((tpu) => <TmtResultCard key={tpu.tmtId} result={{
+          level: "tpu", tmtId: tpu.tmtId, name: tpu.endpointFsn ?? tpu.conceptFsn,
+          tradeName: tpu.tradeName, manufacturer: tpu.manufacturer,
+          registrationNumber: tpu.registrationNumber, registrationConflict: tpu.registrationConflict,
+          status: tpu.status, mappingEligible: tpu.mappingEligible, mappingEligibilityReason: tpu.mappingEligibilityReason,
+        }}><Button size="sm" onClick={() => void openDetail(tpu.tmtId)}>รายละเอียด</Button></TmtResultCard>)}</div></section> : null}
+
+        <div className="grid gap-4 lg:grid-cols-2"><RelationshipList title="ความสัมพันธ์ก่อนหน้า" rows={detail.direct.inbound} onOpen={(id) => void openDetail(id)} /><RelationshipList title="ความสัมพันธ์ถัดไป" rows={detail.direct.outbound} onOpen={(id) => void openDetail(id)} /></div>
+        <p className="type-help">กราฟที่โหลด: {detail.graph.nodes.length.toLocaleString("th-TH")} concept · {detail.graph.edges.length.toLocaleString("th-TH")} relationship{detail.graph.truncated ? " · แสดงถึงขีดจำกัดที่กำหนด" : ""}</p>
+      </div>
+    )}
+  </>;
 
   return (
     <div className="space-y-3.5">
@@ -248,54 +321,37 @@ export function TmtBrowser({ mode = "compact", generation }: { mode?: "compact" 
           <CardHeader title="ผลการค้นหา" description={loading ? "กำลังค้นหา…" : `${rows.length.toLocaleString("th-TH")} รายการ`} />
           <CardBody className="space-y-1.5 pt-3">
             {!loading && rows.length === 0 ? <EmptyState compact title="ยังไม่มีผลการค้นหา" description="ค้นหาด้วยรหัส TMT หรือ FSN เพื่อดูรายละเอียด" /> : rows.map((row) => (
-              <TmtResultCard key={row.tmtId} result={{
-                level: row.level, tmtId: row.tmtId, name: row.endpointFsn ?? row.conceptFsn,
-                tradeName: row.tradeName, manufacturer: row.manufacturer,
-                registrationNumber: row.registrationNumber, registrationConflict: row.registrationConflict,
-                status: row.status, mappingEligible: row.mappingEligible, mappingEligibilityReason: row.mappingEligibilityReason,
-              }}>
-                <span className="type-help mr-auto self-center">ก่อนหน้า {row.relationships.inbound.toLocaleString("th-TH")} · ถัดไป {row.relationships.outbound.toLocaleString("th-TH")}</span>
-                <Button size="sm" onClick={() => void openDetail(row.tmtId)}>รายละเอียด</Button>
-              </TmtResultCard>
+              <Fragment key={row.tmtId}>
+                <TmtResultCard result={{
+                  level: row.level, tmtId: row.tmtId, name: row.endpointFsn ?? row.conceptFsn,
+                  tradeName: row.tradeName, manufacturer: row.manufacturer,
+                  registrationNumber: row.registrationNumber, registrationConflict: row.registrationConflict,
+                  status: row.status, mappingEligible: row.mappingEligible, mappingEligibilityReason: row.mappingEligibilityReason,
+                }}>
+                  <span className="type-help mr-auto self-center">ก่อนหน้า {row.relationships.inbound.toLocaleString("th-TH")} · ถัดไป {row.relationships.outbound.toLocaleString("th-TH")}</span>
+                  <Button size="sm" disabled={loading} aria-expanded={row.tmtId === detailAnchor}
+                    aria-controls={row.tmtId === detailAnchor ? detailId : undefined}
+                    onClick={(event) => void openDetail(row.tmtId, event.currentTarget)}>รายละเอียด</Button>
+                </TmtResultCard>
+                {!splitLayout && row.tmtId === detailAnchor ? (
+                  <section ref={inlineDetail} id={detailId} tabIndex={-1} aria-label="รายละเอียดรายการที่เลือก"
+                    className="min-w-0 scroll-mt-20 space-y-3 border-l-2 border-primary-400 bg-primary-50/40 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="type-card-title">รายละเอียดรายการที่เลือก</h3>
+                      <Button size="sm" variant="ghost" onClick={closeDetail}>ปิดรายละเอียด</Button>
+                    </div>
+                    {detailContent}
+                  </section>
+                ) : null}
+              </Fragment>
             ))}
           </CardBody>
         </Card>
 
-        <Card className="min-w-0">
+        {splitLayout ? <Card className="min-w-0" id={detailId}>
           <CardHeader title="รายละเอียด concept" description="ดูข้อมูลผลิตภัณฑ์และความสัมพันธ์กับรายการอื่น" />
-          <CardBody className="pt-3">
-            {detailLoading ? <p role="status" className="type-help">กำลังโหลดรายละเอียด…</p> : !detail ? (
-              <EmptyState compact title="เลือกรายการเพื่อดูรายละเอียด" description="ข้อมูลจะเปิดในหน้านี้โดยไม่เปลี่ยนเส้นทางหรือบันทึกข้อมูล" />
-            ) : (
-              <div className="space-y-4">
-                <section>
-                  <div className="flex flex-wrap items-center gap-2"><TmtLevelBadge level={detail.concept.level} /><span className="cell-code text-sm">{detail.concept.tmtId}</span></div>
-                  <h2 className="mt-2 break-words text-sm font-semibold text-ink">{detail.concept.endpointFsn ?? detail.concept.conceptFsn}</h2>
-                  <dl className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Values label="Concept FSN" value={detail.concept.conceptFsn} /><Values label="เวอร์ชันข้อมูล TMT" value={detail.concept.sourceVersion} /><Values label="ผู้ผลิต" value={detail.concept.manufacturer} /><Values label="สถานะ" value={statusLabel(detail.concept.status)} /></dl>
-                </section>
-
-                {detail.concept.level === "tpu" ? <TmtDrugImages key={detail.concept.tmtId} tpuid={detail.concept.tmtId} generation={searchGeneration} /> : null}
-                <Alert tone={detail.concept.mappingEligible ? "success" : "warning"} title={detail.concept.mappingEligible ? "พร้อมสำหรับการจับคู่" : "ยังไม่พร้อมสำหรับการจับคู่"}>{detail.concept.mappingEligibilityReason}</Alert>
-
-                {detail.masterTmt ? <section><h3 className="type-card-title">รายละเอียด MasterTMT</h3><dl className="mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-3"><Values label="ชื่อการค้า" value={detail.masterTmt.tradeName} /><Values label="ตัวยาสำคัญ" value={detail.masterTmt.activeIngredient} /><Values label="ความแรง" value={detail.masterTmt.strength} /><Values label="รูปแบบยา" value={detail.masterTmt.dosageForm} /><Values label="ปริมาณ" value={[detail.masterTmt.contentValue, detail.masterTmt.contentUnit].filter(Boolean).join(" ")} /><Values label="หน่วยจ่าย" value={detail.masterTmt.dispensingUnit} /></dl></section> : null}
-
-                <section><h3 className="type-card-title">ข้อมูลเสริมล่าสุด</h3><div className="mt-2 grid gap-3 sm:grid-cols-3"><Enrichment label="NLEM" item={detail.nlem} /><Enrichment label="ATC" item={detail.atc} /><Enrichment label="เลขทะเบียนยา" item={detail.regno} /></div></section>
-
-                {detail.warnings.length > 0 ? <Alert tone="warning" title="ข้อสังเกตคุณภาพข้อมูล"><ul className="list-inside list-disc">{detail.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></Alert> : null}
-
-                {detail.relatedTpu.length > 0 ? <section><h3 className="type-card-title">รายการ TPU ที่เกี่ยวข้อง</h3><div className="mt-2 grid gap-2 sm:grid-cols-2">{detail.relatedTpu.map((tpu) => <TmtResultCard key={tpu.tmtId} result={{
-                  level: "tpu", tmtId: tpu.tmtId, name: tpu.endpointFsn ?? tpu.conceptFsn,
-                  tradeName: tpu.tradeName, manufacturer: tpu.manufacturer,
-                  registrationNumber: tpu.registrationNumber, registrationConflict: tpu.registrationConflict,
-                  status: tpu.status, mappingEligible: tpu.mappingEligible, mappingEligibilityReason: tpu.mappingEligibilityReason,
-                }}><Button size="sm" onClick={() => void openDetail(tpu.tmtId)}>รายละเอียด</Button></TmtResultCard>)}</div></section> : null}
-
-                <div className="grid gap-4 lg:grid-cols-2"><RelationshipList title="ความสัมพันธ์ก่อนหน้า" rows={detail.direct.inbound} onOpen={(id) => void openDetail(id)} /><RelationshipList title="ความสัมพันธ์ถัดไป" rows={detail.direct.outbound} onOpen={(id) => void openDetail(id)} /></div>
-                <p className="type-help">กราฟที่โหลด: {detail.graph.nodes.length.toLocaleString("th-TH")} concept · {detail.graph.edges.length.toLocaleString("th-TH")} relationship{detail.graph.truncated ? " · แสดงถึงขีดจำกัดที่กำหนด" : ""}</p>
-              </div>
-            )}
-          </CardBody>
-        </Card>
+          <CardBody className="pt-3">{detailContent}</CardBody>
+        </Card> : null}
       </div>
     </div>
   );
