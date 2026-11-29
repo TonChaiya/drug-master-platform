@@ -168,6 +168,8 @@ Implementation status อยู่ใน `PROJECT_STATUS.md`; ประวัต
 
 **Images.** `/image` is an independent on-demand server request for the selected TPUID. Preserve `pill`, `pills`, pack identity, level, size, units and all variants across the six views. Stage 04 adds “ดูรูปยา” in isolated TPU details with authorization, bounded responses, sanitized errors and duplicate-request protection. No Full/Incremental bulk retrieval, persistent Base64/BLOB/binary images or paid image storage. The canonical writer persists ImageList metadata only. In Full and Incremental, an exhausted transient ImageList fetch is recorded as an incomplete window with its endpoint and error. Successful metadata is retained. Mandatory data, source version, manifests and approval still gate publication.
 
+The photo gallery returns references, and each view is requested individually with the selected TMT generation. Thumbnails are up to 400 px and previews up to 1600 px on the longest edge. “เปิดรูปต้นฉบับ” opens the selected raster in a new tab with authenticated binary streaming. If the original exceeds the streaming budget, the tab explains the limit and displays a bounded preview. Photo errors stay within the selected view.
+
 **Authentication** — `POST {base}/token` body `{username, password}` ตอบ `{create, expire, token}`
 endpoint อื่นใช้ `Authorization: Bearer <token>` โดยไม่ encode token · TLS verification ต้องเปิดใน production
 Credential เป็น server-only secret และค่าที่เคยเผยแพร่ต้อง rotate ก่อนใช้งานจริง

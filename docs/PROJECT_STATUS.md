@@ -5,6 +5,8 @@
 
 ## Current Production
 
+- v0.8.33 addresses oversized TMT image galleries. Upstream returned 27,512,326 bytes for TPU `108504`, exceeding the previous 16 MiB input cap before image parsing. The gallery returns references and loads each selected photo separately. The on-demand path preserves original images when safe and offers a bounded preview otherwise.
+
 - Stage 06 switched [Production](https://drug-master-platform.vercel.app) on 2026-11-29 to v0.8.32, app commit `d3db3b96dd911db365dbefff345fcc1c10f4f319`, Vercel deployment `dpl_429vUH6Xs2xFfeNomYenFjjFv1B1`. The active database is TiDB Cloud `drug-master-production / drug_master_platform`, journal through `0022`.
 - Active TMT `20261116`, Generation 1, dataset `05a78b7f-4493-43d0-945e-f001e78dcb72`, remains `validated_unverified`. Combined Dataset Release is OFF. Final parity preserved both user accounts, 3 facilities, 177 mappings, 558 catalog rows, 9,654 TTMT products and all 291 original audit rows alongside the 15 preparation audit rows. Login activity timestamps and the old maintenance control are operational differences.
 - Public health HTTP 200, database healthy and TLS required. Login page and access guards passed directly. Authenticated page rendering on the public host awaits a fresh login. Queue configuration is retained and no sync was started. The old system is kept under maintenance for rollback. See the [cutover record](OPERATIONS.md#stage-06-production-cutover). Stage 07 is pending separate approval.

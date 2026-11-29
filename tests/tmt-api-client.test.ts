@@ -200,7 +200,7 @@ test("image lookups coalesce only concurrent calls and enforce the streaming siz
   assert.equal(fetcher.mock.calls.length, 2);
   await fetchImage("123", fetcher);
   assert.equal(fetcher.mock.calls.length, 3);
-  const body = new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(16 * 1024 * 1024 + 1)); controller.close(); } });
+  const body = new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(32 * 1024 * 1024 + 1)); controller.close(); } });
   const oversized = mockFetch(() => new Response(body));
   await assert.rejects(fetchImage("123", oversized), { code: "TMT_IMAGE_TOO_LARGE" });
   assert.equal(oversized.mock.calls.length, 1);

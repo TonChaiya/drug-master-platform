@@ -117,7 +117,7 @@ function resultError(startedAt: number, error: unknown): TmtVersionResult {
   return { ok: false, tmtVersion: null, httpStatus: null, latencyMs, errorCode: "TMT_NETWORK", message: "เชื่อมต่อ TMT API ไม่สำเร็จ" };
 }
 
-const MAX_IMAGE_RESPONSE_BYTES = 16 * 1024 * 1024;
+const MAX_IMAGE_RESPONSE_BYTES = 32 * 1024 * 1024;
 
 async function readJson(response: Response, maxBytes?: number): Promise<unknown> {
   try {
@@ -342,17 +342,29 @@ export const fetchConcept = (window: DateWindow, fetcher: FetchLike = fetch): Pr
 export const fetchRelationship = (window: DateWindow, fetcher: FetchLike = fetch): Promise<RelationshipRecord[]> => fetchWindow("/relationship", window, parseRelationshipResponse, fetcher);
 
 const pendingImages = new Map<string, Promise<ImageRecord[]>>();
+let recentImage: { key: string; records: ImageRecord[]; expiresAt: number } | undefined;
+let recentImageTimer: ReturnType<typeof setTimeout> | undefined;
 
-export async function fetchImage(tpuid: string, fetcher: FetchLike = fetch): Promise<ImageRecord[]> {
+export async function fetchImage(tpuid: string, fetcher: FetchLike = fetch, reuseForGallery = false): Promise<ImageRecord[]> {
   if (!/^\d+$/.test(tpuid)) throw new TmtApiError("TMT_INVALID_TPUID", "รหัส TPU ไม่ถูกต้อง");
   const credentials = await requireCredentials();
   const key = `${fingerprint(credentials)}:${tpuid}`;
+  if (reuseForGallery && recentImage?.key === key && recentImage.expiresAt > Date.now()) return recentImage.records;
   const existing = pendingImages.get(key);
   if (existing) return existing;
+  if (pendingImages.size >= 2) throw new TmtApiError("TMT_IMAGE_BUSY", "ระบบกำลังโหลดรูปยา กรุณาลองอีกครั้ง");
   const pending = callEndpoint("/image", { tpuid }, fetcher, credentials).then(parseImageResponse);
   pendingImages.set(key, pending);
   try {
-    return await pending;
+    const records = await pending;
+    if (reuseForGallery) {
+      // One short-lived in-process buffer avoids downloading the entire upstream gallery for each selected view.
+      recentImage = { key, records, expiresAt: Date.now() + 30_000 };
+      clearTimeout(recentImageTimer);
+      recentImageTimer = setTimeout(() => { recentImage = undefined; }, 30_000);
+      recentImageTimer.unref();
+    }
+    return records;
   } finally {
     pendingImages.delete(key);
   }
