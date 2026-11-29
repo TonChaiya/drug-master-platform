@@ -1,4 +1,4 @@
-import { RemoteResponseError } from "@/modules/standards/tmt-client";
+import { RemoteResponseError, TmtApiError } from "@/modules/standards/tmt-client";
 import { TmtResponseError } from "@/modules/standards/tmt-parsers";
 
 export interface RetryResult<T> {
@@ -13,8 +13,9 @@ export interface RetryOptions {
   maxAttempts?: number;
 }
 
-function isTransient(error: unknown): boolean {
+export function isTransientTmtError(error: unknown): boolean {
   if (error instanceof RemoteResponseError) return error.status === 429 || error.status >= 500;
+  if (error instanceof TmtApiError) return error.code === "TMT_TIMEOUT" || error.code === "TMT_NETWORK";
   if (error instanceof TmtResponseError) return false;
   if (!(error instanceof Error)) return false;
   if (error.name === "AbortError" || error.name === "TimeoutError") return true;
@@ -34,12 +35,12 @@ export async function runWithRetry<T>(operation: () => Promise<T>, options: Retr
       return { value: await operation(), attempts };
     } catch (error) {
       if (error instanceof RemoteResponseError && (error.status === 401 || error.status === 403)) {
-        if (authRefreshed || !options.refreshAuth) throw error;
+        if (error.authenticationHandled || authRefreshed || !options.refreshAuth || attempts >= maximum) throw error;
         authRefreshed = true;
         await options.refreshAuth();
         continue;
       }
-      if (!isTransient(error) || attempts >= maximum) throw error;
+      if (!isTransientTmtError(error) || attempts >= maximum) throw error;
       const exponential = Math.min(10_000, 500 * 2 ** (attempts - 1));
       const jittered = exponential + Math.floor(exponential * Math.max(0, Math.min(1, random())));
       const retryAfter = error instanceof RemoteResponseError ? error.retryAfterMs : null;

@@ -1,10 +1,11 @@
 import { z } from "zod";
+import { isTmtCalendarDate, isTmtVersion } from "@/modules/standards/tmt-parsers";
 import { TMT_CORE_ENDPOINTS, TMT_OPTIONAL_ENDPOINTS } from "./sync";
 import type { TmtDataEndpoint } from "./persistence";
 import { bangkokDate, incrementalWindow, partitionHistoricalWindows, TMT_HISTORY_START, type TmtDateWindow } from "./windows";
 
 const endpoints = [...TMT_CORE_ENDPOINTS, ...TMT_OPTIONAL_ENDPOINTS];
-const dateShape = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const dateShape = z.string().refine(isTmtCalendarDate);
 
 export const candidateRequestSchema = z.object({
   mode: z.enum(["full", "incremental"]),
@@ -14,7 +15,7 @@ export const candidateRequestSchema = z.object({
 
 const checkpointSchema = z.object({
   endpoint: z.custom<TmtDataEndpoint>((value) => typeof value === "string" && endpoints.some((endpoint) => endpoint === value)),
-  window: z.object({ begindate: dateShape, enddate: dateShape }),
+  window: z.object({ begindate: dateShape, enddate: dateShape }).refine(({ begindate, enddate }) => begindate <= enddate),
 });
 export const candidatePlanSchema = z.array(checkpointSchema).min(1).max(1500);
 export type CandidateCheckpoint = z.infer<typeof checkpointSchema>;
@@ -35,5 +36,5 @@ export function buildCandidatePlan(request: CandidateRequest, now: Date, baseThr
 }
 
 export function isPinnedTmtVersion(version: string): boolean {
-  return version === version.trim() && version.length > 0 && version.length <= 32 && !/^unverified:/i.test(version);
+  return isTmtVersion(version);
 }

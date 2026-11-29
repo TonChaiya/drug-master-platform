@@ -19,6 +19,7 @@ const sourceText = z
     return trimmed === "" ? null : trimmed;
   });
 const dateText = z.string().trim().min(1);
+const success = z.literal("true");
 
 function contract<T>(schema: z.ZodType<T>, value: unknown): T {
   const result = schema.safeParse(value);
@@ -27,7 +28,7 @@ function contract<T>(schema: z.ZodType<T>, value: unknown): T {
 }
 
 function dataRows<T>(schema: z.ZodType<T>, value: unknown): T[] {
-  return contract(z.object({ data: z.array(schema) }).transform((root) => root.data), value);
+  return contract(z.object({ success, data: z.array(schema) }).transform((root) => root.data), value);
 }
 
 function simpleRecord<TId extends string>(id: TId) {
@@ -55,7 +56,7 @@ export interface TokenResult {
 }
 
 export function parseTokenResponse(value: unknown): TokenResult {
-  return contract(z.object({ success: requiredText, create: requiredText, expire: requiredText, token: requiredText }), value);
+  return contract(z.object({ success, create: requiredText, expire: requiredText, token: requiredText.regex(/^[\x21-\x7e]+$/) }), value);
 }
 
 export interface SubsRecord { subsid: string; fsn: string; changeDate: string }
@@ -66,6 +67,7 @@ export interface GppRecord { gppid: string; fsn: string; changeDate: string }
 export interface TpRecord { tpid: string; fsn: string; manufacturer: string; changeDate: string }
 export interface TpuRecord { tpuid: string; fsn: string; manufacturer: string; changeDate: string }
 export interface TppRecord { tppid: string; fsn: string; manufacturer: string; changeDate: string }
+/** Metadata for an observed image change, with no image content or deletion semantics. */
 export interface ImageListRecord { tpuid: string; fsn: string; changeDate: string }
 
 export const parseSubsResponse = (value: unknown): SubsRecord[] => dataRows(simpleRecord("subsid"), value);
@@ -81,8 +83,18 @@ export const parseImageListResponse = (value: unknown): ImageListRecord[] => dat
 export interface ImagePackageRecord {
   tppid: string;
   fsn: string | null;
-  images: Record<string, string | null>;
+  packLevel: number | null;
+  packSize: number | null;
+  subpackUnit: string | null;
+  packUnit: string | null;
+  images: ImageViews[];
 }
+
+const imageViews = z.object({
+  front: sourceText.optional(), back: sourceText.optional(), left: sourceText.optional(),
+  right: sourceText.optional(), top: sourceText.optional(), bottom: sourceText.optional(),
+});
+export type ImageViews = z.infer<typeof imageViews>;
 
 export interface ImageRecord {
   tpuid: string;
@@ -92,18 +104,22 @@ export interface ImageRecord {
   packages: ImagePackageRecord[];
 }
 
-const imageValue = z.union([z.string(), z.null()]).transform((value) => {
-  if (value === null) return null;
-  const trimmed = value.trim();
-  return trimmed === "" ? null : trimmed;
+const imagePackage = imageViews.extend({
+  tppid: identifier,
+  fsn: sourceText,
+  pack_level: z.number().nullish(),
+  pack_size: z.number().nullish(),
+  subpack_unit: sourceText.optional(),
+  pack_unit: sourceText.optional(),
+  images: z.array(imageViews).optional(),
 });
-const imagePackage = z.object({ tppid: identifier, fsn: sourceText }).catchall(imageValue);
 const imageRow = z
   .object({
     tpuid: identifier,
     fsn: sourceText,
     pill: sourceText,
     pills: sourceText,
+    pack: z.array(imagePackage).optional(),
     packages: z.array(imagePackage).optional(),
     package: z.array(imagePackage).optional(),
     packs: z.array(imagePackage).optional(),
@@ -113,13 +129,13 @@ const imageRow = z
     fsn: row.fsn,
     pill: row.pill,
     pills: row.pills,
-    packages: (row.packages ?? row.package ?? row.packs ?? []).map((entry) => {
-      const images = Object.fromEntries(
-        Object.entries(entry)
-          .filter(([key]) => key !== "tppid" && key !== "fsn")
-          .map(([key, image]) => [key, image as string | null]),
-      );
-      return { tppid: entry.tppid, fsn: entry.fsn, images };
+    packages: (row.pack ?? row.packages ?? row.package ?? row.packs ?? []).map((entry) => {
+      const { tppid, fsn, pack_level, pack_size, subpack_unit, pack_unit, images, ...flatViews } = entry;
+      return {
+        tppid, fsn, packLevel: pack_level ?? null, packSize: pack_size ?? null,
+        subpackUnit: subpack_unit ?? null, packUnit: pack_unit ?? null,
+        images: images ?? (Object.keys(flatViews).length ? [flatViews] : []),
+      };
     }),
   }));
 
@@ -216,9 +232,19 @@ export function parseRelationshipResponse(value: unknown): RelationshipRecord[] 
 
 export interface TmtVersionPayload { tmtVersion: string }
 
+export function isTmtCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+export function isTmtVersion(value: string): boolean {
+  return /^\d{8}$/.test(value) && isTmtCalendarDate(`${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6)}`);
+}
+
 export function parseVersionResponse(value: unknown): TmtVersionPayload {
   return contract(
-    z.object({ success: requiredText, tmt_version: z.string().trim().regex(/^\d{8}$/) }).transform((root) => ({ tmtVersion: root.tmt_version })),
+    z.object({ success, tmt_version: z.string().trim().refine(isTmtVersion) }).transform((root) => ({ tmtVersion: root.tmt_version })),
     value,
   );
 }

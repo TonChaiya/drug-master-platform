@@ -1,26 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
-  fetchAtc,
-  fetchConcept,
-  fetchGp,
-  fetchGpp,
-  fetchGpu,
-  fetchImageList,
-  fetchMasterTmt,
-  fetchNlem,
-  fetchRegno,
-  fetchRelationship,
-  fetchSubs,
-  fetchTmtVersion,
-  fetchTp,
-  fetchTpp,
-  fetchTpu,
-  fetchVtm,
   createTmtApiClient,
   RemoteResponseError,
   resetTmtTokenCache,
   TmtApiError,
 } from "@/modules/standards/tmt-client";
+import { isTmtVersion } from "@/modules/standards/tmt-parsers";
 import type { TmtCredentials } from "@/modules/standards/tmt-credentials";
 import type { PersistWindowInput, PersistWindowResult, TmtCheckpointRow, TmtDataEndpoint, TmtEndpointRows, TmtRunMode, TmtRunRow, TmtRunStatus } from "./persistence";
 import { runWithRetry } from "./retry";
@@ -101,11 +86,13 @@ function errorCode(error: unknown): string {
 }
 
 async function readVersion(options: CommonOptions): Promise<{ version: string; attempts: number }> {
-  return runWithRetry(() => options.source.version(), {
+  const result = await runWithRetry(() => options.source.version(), {
     sleep: options.sleep,
     random: options.random,
     refreshAuth: () => options.source.resetAuthentication(),
-  }).then((result) => ({ version: result.value, attempts: result.attempts }));
+  });
+  if (!isTmtVersion(result.value)) throw new TmtApiError("TMT_VERSION_UNAVAILABLE", "TMT API ไม่ได้ส่งเวอร์ชันที่ถูกต้อง");
+  return { version: result.value, attempts: result.attempts };
 }
 
 async function processCheckpoint(
@@ -310,40 +297,10 @@ export async function resumeTmtSyncRun(options: CommonOptions & { runId: string 
 }
 
 export function createDefaultTmtSyncSource(): TmtSyncSource {
-  return {
-    async version() {
-      const result = await fetchTmtVersion();
-      if (result.ok && result.tmtVersion) return result.tmtVersion;
-      if (result.httpStatus) throw new RemoteResponseError(result.httpStatus, "/version");
-      throw new TmtApiError(result.errorCode ?? "TMT_VERSION_FAILED", result.message);
-    },
-    async fetch<E extends TmtDataEndpoint>(endpoint: E, window: TmtDateWindow): Promise<TmtEndpointRows[E]> {
-      const value = await (async (): Promise<TmtEndpointRows[TmtDataEndpoint]> => {
-        switch (endpoint) {
-          case "subs": return fetchSubs(window);
-          case "vtm": return fetchVtm(window);
-          case "gp": return fetchGp(window);
-          case "gpu": return fetchGpu(window);
-          case "gpp": return fetchGpp(window);
-          case "tp": return fetchTp(window);
-          case "tpu": return fetchTpu(window);
-          case "tpp": return fetchTpp(window);
-          case "nlem": return fetchNlem(window);
-          case "atc": return fetchAtc(window);
-          case "regno": return fetchRegno(window);
-          case "mastertmt": return fetchMasterTmt(window);
-          case "concept": return fetchConcept(window);
-          case "relationship": return fetchRelationship(window);
-          case "imagelist": return fetchImageList(window);
-        }
-      })();
-      return value as TmtEndpointRows[E];
-    },
-    async resetAuthentication() { resetTmtTokenCache(); },
-  };
+  return createCredentialTmtSyncSource();
 }
 
-export function createCredentialTmtSyncSource(credentials: TmtCredentials): TmtSyncSource {
+export function createCredentialTmtSyncSource(credentials?: TmtCredentials): TmtSyncSource {
   const client = createTmtApiClient(credentials);
   return {
     version: () => client.version(),

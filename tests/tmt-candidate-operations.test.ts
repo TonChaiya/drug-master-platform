@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 import { test, vi } from "vitest";
+import { TmtResponseError } from "@/modules/standards/tmt-client";
 import { TMT_TABLES } from "@/modules/standards/tmt-dataset-tables";
 import { aggregateManifest, versionedRegNoConflictDelta } from "@/modules/standards/dataset-release-mysql";
 import { canonicalDatasetRow } from "@/modules/standards/dataset-staging";
@@ -166,6 +167,21 @@ test("candidate date ranges cannot create verified gaps and invalid dates are re
   assert.throws(() => buildCandidatePlan({ mode: "incremental", end: "2026-11-27" }, NOW, "2026-11-25"), /MUST_END_TODAY/);
   assert.throws(() => buildCandidatePlan({ mode: "incremental", begin: "2026-09-31" }, NOW, "2026-11-25"), /Invalid ISO date/);
   assert.equal(candidateRequestSchema.safeParse({ mode: "full_unverified" }).success, false);
+  assert.equal(candidateRequestSchema.safeParse({ mode: "full", begin: "2026-02-30" }).success, false);
+});
+
+test("an invalid upstream contract fails the candidate without retry, writes, or publication", async () => {
+  const target = fakeTarget();
+  const source = fakeSource();
+  source.fetch.mockRejectedValue(new TmtResponseError());
+  const dispatch = vi.fn();
+  assert.equal(await processTmtCandidateDelivery(target.pool, "candidate", source as unknown as TmtSyncSource, dispatch), "complete");
+  assert.equal(target.job()?.status, "failed");
+  assert.equal(target.job()?.error_code, "TMT_INVALID_RESPONSE");
+  assert.equal(target.updates(), 0);
+  assert.deepEqual(target.inserts, []);
+  assert.equal(dispatch.mock.calls.length, 0);
+  assert.equal(target.pointer(), "base");
 });
 
 test("job acceptance dispatches before commit and rolls back insertion/audit when queue rejects", async () => {

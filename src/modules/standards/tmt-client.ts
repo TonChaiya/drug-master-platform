@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import tls from "node:tls";
 import {
+  isTmtCalendarDate,
   parseAtcResponse,
   parseConceptResponse,
   parseGpResponse,
@@ -63,13 +65,13 @@ export class RemoteResponseError extends Error {
     readonly status: number,
     readonly stage: string,
     readonly retryAfterMs: number | null = null,
+    readonly authenticationHandled = false,
   ) {
     super(`TMT ${stage} returned HTTP ${status}`);
   }
 }
 
-class InvalidJsonError extends Error {}
-class InvalidResponseError extends Error {}
+class InvalidJsonError extends TmtResponseError {}
 
 export { TmtResponseError } from "./tmt-parsers";
 
@@ -106,32 +108,78 @@ function resultError(startedAt: number, error: unknown): TmtVersionResult {
   if (error instanceof InvalidJsonError) {
     return { ok: false, tmtVersion: null, httpStatus: null, latencyMs, errorCode: "TMT_INVALID_JSON", message: "TMT API ส่ง JSON ที่อ่านไม่ได้" };
   }
-  if (error instanceof InvalidResponseError || error instanceof TmtResponseError) {
+  if (error instanceof TmtResponseError) {
     return { ok: false, tmtVersion: null, httpStatus: null, latencyMs, errorCode: "TMT_INVALID_RESPONSE", message: "TMT API ส่งข้อมูลไม่ครบตามรูปแบบ" };
   }
   if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
     return { ok: false, tmtVersion: null, httpStatus: null, latencyMs, errorCode: "TMT_TIMEOUT", message: "TMT API ตอบกลับเกินเวลาที่กำหนด" };
   }
-  const message = error instanceof Error ? error.message.toLowerCase() : "";
-  if (message.includes("certificate") || message.includes("tls") || message.includes("ssl")) {
-    return { ok: false, tmtVersion: null, httpStatus: null, latencyMs, errorCode: "TMT_TLS", message: "ตรวจสอบ TLS certificate ของ TMT API ไม่สำเร็จ" };
-  }
-  if (message.includes("socket") || message.includes("disconnect") || message.includes("reset")) {
-    return { ok: false, tmtVersion: null, httpStatus: null, latencyMs, errorCode: "TMT_DISCONNECTED", message: "TMT API ตัดการเชื่อมต่อ" };
-  }
   return { ok: false, tmtVersion: null, httpStatus: null, latencyMs, errorCode: "TMT_NETWORK", message: "เชื่อมต่อ TMT API ไม่สำเร็จ" };
 }
 
-async function readJson(response: Response): Promise<unknown> {
+const MAX_IMAGE_RESPONSE_BYTES = 16 * 1024 * 1024;
+
+async function readJson(response: Response, maxBytes?: number): Promise<unknown> {
   try {
-    return await response.json();
-  } catch {
+    if (maxBytes === undefined) return await response.json();
+    const reader = response.body?.getReader();
+    if (!reader) throw new InvalidJsonError();
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    try {
+      if (Number(response.headers.get("Content-Length")) > maxBytes) throw imageTooLarge();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > maxBytes) throw imageTooLarge();
+        chunks.push(value);
+      }
+      return JSON.parse(Buffer.concat(chunks, bytes).toString("utf8"));
+    } finally {
+      void reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  } catch (error) {
+    if (error instanceof TmtApiError || (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name))) throw error;
+    if (error instanceof TypeError) throw new TmtApiError("TMT_NETWORK", "เชื่อมต่อ TMT API ไม่สำเร็จ");
     throw new InvalidJsonError();
   }
 }
 
+function imageTooLarge() {
+  return new TmtApiError("TMT_IMAGE_TOO_LARGE", "ข้อมูลรูปยามีขนาดเกินกำหนด");
+}
+
+function secureBaseUrl(baseUrl: string): string {
+  const url = URL.parse(baseUrl);
+  if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash
+    || !["TLSv1.2", "TLSv1.3"].includes(tls.DEFAULT_MIN_VERSION) || process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") {
+    throw new TmtApiError("TMT_TLS", "TMT API ต้องใช้ HTTPS พร้อมการตรวจสอบใบรับรอง");
+  }
+  return url.href.replace(/\/+$/, "");
+}
+
+async function postTmt(fetcher: FetchLike, url: string, payload: Record<string, unknown>, signal: AbortSignal, token?: string): Promise<Response> {
+  const headers = new Headers({ "Content-Type": "application/json", Accept: "application/json" });
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  try {
+    return await fetcher(url, { method: "POST", headers, body: JSON.stringify(payload), cache: "no-store", redirect: "manual", signal });
+  } catch (error) {
+    if (signal.aborted || (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name))) {
+      throw new TmtApiError("TMT_TIMEOUT", "TMT API ตอบกลับเกินเวลาที่กำหนด");
+    }
+    const cause = error instanceof Error ? error.cause ?? error : null;
+    const code = typeof cause === "object" && cause !== null && "code" in cause ? cause.code : null;
+    if (typeof code === "string" && /CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY/.test(code)) {
+      throw new TmtApiError("TMT_TLS", "ตรวจสอบ TLS certificate ของ TMT API ไม่สำเร็จ");
+    }
+    throw new TmtApiError("TMT_NETWORK", "เชื่อมต่อ TMT API ไม่สำเร็จ");
+  }
+}
+
 function objectValue(value: unknown): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new InvalidResponseError();
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TmtResponseError();
   return value as Record<string, unknown>;
 }
 
@@ -144,6 +192,7 @@ interface CachedToken {
 }
 
 let cachedToken: CachedToken | null = null;
+const pendingTokens = new Map<string, Promise<CachedToken>>();
 
 function fingerprint(credentials: TmtCredentials): string {
   return createHash("sha256").update(`${credentials.baseUrl}
@@ -160,54 +209,67 @@ async function requireCredentials(): Promise<TmtCredentials> {
 /** Clears the in-memory token cache. Exposed for tests. */
 export function resetTmtTokenCache(): void {
   cachedToken = null;
+  pendingTokens.clear();
 }
 
-async function fetchToken(fetcher: FetchLike, credentials: TmtCredentials): Promise<string> {
-  const { baseUrl, username, password } = credentials;
-  const identity = fingerprint(credentials);
-  if (cachedToken && cachedToken.fingerprint === identity && cachedToken.expiresAt > Date.now() + 60_000) return cachedToken.token;
+function tokenTimestamp(value: string): { instant: number; explicitOffset: boolean } {
+  const match = /^(\d{4}-\d{2}-\d{2})[ T]([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:[.:](\d{1,3}))?(Z|[+-]\d{2}:\d{2})?$/.exec(value);
+  if (match && isTmtCalendarDate(match[1])) {
+    const instant = Date.parse(`${match[1]}T${match[2]}:${match[3]}:${match[4]}.${(match[5] ?? "").padEnd(3, "0")}${match[6] ?? "Z"}`);
+    if (Number.isFinite(instant)) return { instant, explicitOffset: Boolean(match[6]) };
+  }
+  throw new TmtResponseError();
+}
 
-  const response = await fetcher(`${baseUrl}/token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ username, password }),
-    cache: "no-store",
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!response.ok) throw new RemoteResponseError(response.status, "token", retryAfterMs(response));
+async function requestToken(fetcher: FetchLike, baseUrl: string, { username, password }: TmtCredentials, identity: string, signal: AbortSignal): Promise<CachedToken> {
+  const response = await postTmt(fetcher, `${baseUrl}/token`, { username, password }, AbortSignal.any([signal, AbortSignal.timeout(20_000)]));
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new RemoteResponseError(response.status, "token", retryAfterMs(response), true);
+  }
   const body = parseTokenResponse(await readJson(response));
-  const token = body.token;
+  const created = tokenTimestamp(body.create);
+  const expires = tokenTimestamp(body.expire);
+  if (created.explicitOffset !== expires.explicitOffset || expires.instant <= created.instant
+    || (expires.explicitOffset && expires.instant <= Date.now())) throw new TmtResponseError();
+  // Offset-free timestamps are compared as wall-clock values only. Use this freshly issued token
+  // for the current request, but never infer its absolute expiry or cache it for later requests.
+  return { token: body.token, expiresAt: expires.explicitOffset ? expires.instant : 0, fingerprint: identity };
+}
 
-  const expiry = Date.parse(body.expire);
-  cachedToken = {
-    token,
-    expiresAt: Number.isFinite(expiry) ? expiry : Date.now() + 30 * 60_000,
-    fingerprint: identity,
-  };
-  return token;
+async function fetchToken(fetcher: FetchLike, baseUrl: string, credentials: TmtCredentials, signal: AbortSignal): Promise<CachedToken> {
+  const identity = fingerprint(credentials);
+  if (cachedToken?.fingerprint === identity && cachedToken.expiresAt > Date.now() + 60_000) return cachedToken;
+  const existing = pendingTokens.get(identity);
+  if (existing) return existing;
+  const pending = requestToken(fetcher, baseUrl, credentials, identity, signal);
+  pendingTokens.set(identity, pending);
+  try {
+    const result = await pending;
+    if (pendingTokens.get(identity) === pending && result.expiresAt > 0) cachedToken = result;
+    return result;
+  } finally {
+    if (pendingTokens.get(identity) === pending) pendingTokens.delete(identity);
+  }
 }
 
 async function callEndpoint(path: string, payload: Record<string, unknown>, fetcher: FetchLike, providedCredentials?: TmtCredentials): Promise<Record<string, unknown>> {
   const credentials = providedCredentials ?? await requireCredentials();
-  const token = await fetchToken(fetcher, credentials);
-  const response = await fetcher(`${credentials.baseUrl}${path}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      // The manual specifies the raw token, not a URL-encoded one.
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-    cache: "no-store",
-    signal: AbortSignal.timeout(120_000),
-  });
-  if (response.status === 401 || response.status === 403) {
-    // Token may have expired early; drop it so the next attempt re-authenticates.
-    cachedToken = null;
+  const baseUrl = secureBaseUrl(credentials.baseUrl);
+  const signal = AbortSignal.timeout(120_000);
+  for (const allowRefresh of [true, false]) {
+    const token = await fetchToken(fetcher, baseUrl, credentials, signal);
+    // The manual specifies the raw token, not a URL-encoded one.
+    const response = await postTmt(fetcher, `${baseUrl}${path}`, payload, signal, token.token);
+    if (response.ok) return objectValue(await readJson(response, path === "/image" ? MAX_IMAGE_RESPONSE_BYTES : undefined));
+    void response.body?.cancel().catch(() => undefined);
+    if (response.status === 401 || response.status === 403) {
+      if (cachedToken === token) cachedToken = null;
+      if (allowRefresh) continue;
+    }
+    throw new RemoteResponseError(response.status, path, retryAfterMs(response), true);
   }
-  if (!response.ok) throw new RemoteResponseError(response.status, path, retryAfterMs(response));
-  return objectValue(await readJson(response));
+  throw new TmtResponseError();
 }
 
 export async function fetchTmtVersion(fetcher: FetchLike = fetch): Promise<TmtVersionResult> {
@@ -224,7 +286,7 @@ export async function fetchTmtVersion(fetcher: FetchLike = fetch): Promise<TmtVe
     };
   } catch (error) {
     if (error instanceof TmtApiError) {
-      return { ok: false, tmtVersion: null, httpStatus: null, latencyMs: 0, errorCode: error.code, message: error.message };
+      return { ok: false, tmtVersion: null, httpStatus: null, latencyMs: Math.max(0, Date.now() - startedAt), errorCode: error.code, message: error.message };
     }
     return resultError(startedAt, error);
   }
@@ -251,8 +313,16 @@ export type {
 
 export interface DateWindow { begindate: string; enddate: string }
 
+async function callWindow(path: string, window: DateWindow, fetcher: FetchLike, credentials?: TmtCredentials) {
+  const { begindate, enddate } = window;
+  if (!isTmtCalendarDate(begindate) || !isTmtCalendarDate(enddate) || begindate > enddate) {
+    throw new TmtApiError("TMT_INVALID_WINDOW", "ช่วงวันที่ TMT ไม่ถูกต้อง");
+  }
+  return callEndpoint(path, { begindate, enddate }, fetcher, credentials);
+}
+
 async function fetchWindow<T>(path: string, window: DateWindow, parser: (body: unknown) => T[], fetcher: FetchLike): Promise<T[]> {
-  return parser(await callEndpoint(path, { begindate: window.begindate, enddate: window.enddate }, fetcher));
+  return parser(await callWindow(path, window, fetcher));
 }
 
 export const fetchSubs = (window: DateWindow, fetcher: FetchLike = fetch): Promise<SubsRecord[]> => fetchWindow("/subs", window, parseSubsResponse, fetcher);
@@ -271,22 +341,29 @@ export const fetchMasterTmt = (window: DateWindow, fetcher: FetchLike = fetch): 
 export const fetchConcept = (window: DateWindow, fetcher: FetchLike = fetch): Promise<ConceptRecord[]> => fetchWindow("/concept", window, parseConceptResponse, fetcher);
 export const fetchRelationship = (window: DateWindow, fetcher: FetchLike = fetch): Promise<RelationshipRecord[]> => fetchWindow("/relationship", window, parseRelationshipResponse, fetcher);
 
+const pendingImages = new Map<string, Promise<ImageRecord[]>>();
+
 export async function fetchImage(tpuid: string, fetcher: FetchLike = fetch): Promise<ImageRecord[]> {
   if (!/^\d+$/.test(tpuid)) throw new TmtApiError("TMT_INVALID_TPUID", "รหัส TPU ไม่ถูกต้อง");
-  return parseImageResponse(await callEndpoint("/image", { tpuid }, fetcher));
+  const credentials = await requireCredentials();
+  const key = `${fingerprint(credentials)}:${tpuid}`;
+  const existing = pendingImages.get(key);
+  if (existing) return existing;
+  const pending = callEndpoint("/image", { tpuid }, fetcher, credentials).then(parseImageResponse);
+  pendingImages.set(key, pending);
+  try {
+    return await pending;
+  } finally {
+    pendingImages.delete(key);
+  }
 }
 
 export interface BoundTmtApiClient {
   version(): Promise<string>;
-  fetch(
-    endpoint: "subs" | "vtm" | "gp" | "gpu" | "gpp" | "tp" | "tpu" | "tpp" | "imagelist" | "nlem" | "atc" | "regno" | "mastertmt" | "concept" | "relationship",
-    window: DateWindow,
-  ): Promise<SubsRecord[] | VtmRecord[] | GpRecord[] | GpuRecord[] | GppRecord[] | TpRecord[] | TpuRecord[] | TppRecord[] | ImageListRecord[] | NlemRecord[] | AtcRecord[] | RegnoRecord[] | MasterTmtRecord[] | ConceptRecord[] | RelationshipRecord[]>;
+  fetch<E extends keyof typeof windowParsers>(endpoint: E, window: DateWindow): Promise<ReturnType<typeof windowParsers[E]>>;
 }
 
-/** Explicitly bound client for controlled jobs that must not resolve credentials through the application DB. */
-export function createTmtApiClient(credentials: TmtCredentials, fetcher: FetchLike = fetch): BoundTmtApiClient {
-  const parsers = {
+const windowParsers = {
     subs: parseSubsResponse,
     vtm: parseVtmResponse,
     gp: parseGpResponse,
@@ -302,14 +379,18 @@ export function createTmtApiClient(credentials: TmtCredentials, fetcher: FetchLi
     mastertmt: parseMasterTmtResponse,
     concept: parseConceptResponse,
     relationship: parseRelationshipResponse,
-  };
+};
+
+/** Explicit credentials keep controlled jobs from resolving them through the application DB. */
+export function createTmtApiClient(credentials?: TmtCredentials, fetcher: FetchLike = fetch): BoundTmtApiClient {
   return {
     async version() {
       return parseVersionResponse(await callEndpoint("/version", {}, fetcher, credentials)).tmtVersion;
     },
-    async fetch(endpoint, window) {
-      const body = await callEndpoint(`/${endpoint}`, { begindate: window.begindate, enddate: window.enddate }, fetcher, credentials);
-      return parsers[endpoint](body);
+    async fetch<E extends keyof typeof windowParsers>(endpoint: E, window: DateWindow) {
+      const parse = windowParsers[endpoint] as (body: unknown) => ReturnType<typeof windowParsers[E]>;
+      const body = await callWindow(`/${endpoint}`, window, fetcher, credentials);
+      return parse(body);
     },
   };
 }

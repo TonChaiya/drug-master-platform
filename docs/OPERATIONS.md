@@ -7,6 +7,8 @@
 
 **2026-11-28 — TMT replacement boundary.** Runbook นี้ใช้กับ Production v0.8.24 ถึง migration 0021. [แผนแทนที่ TMT](TMT_ARCHITECTURE_REPLACEMENT_PLAN.md) ระบุงานอนาคตและยังไม่เปลี่ยนคำสั่ง deploy, flags, sync หรือ recovery ปัจจุบัน. ขั้นตอน rollout/rollback เดิมใช้กับระบบเดิมตามเงื่อนไขของแต่ละขั้น.
 
+**2026-11-29 — Stage 01 local verification.** Use the direct HTTPS TMT endpoint with certificate verification and TLS 1.2+. Redirects and invalid or unsuccessful envelopes fail closed. If offset-free tokens increase token-endpoint traffic, measure it with authorized fixtures or a future separately approved upstream check before release. Do not guess the provider timezone. CLI respects bounded `Retry-After`; the Queue keeps its delivery backoff, lease and attempt limits while sharing transient classification. `/image` is on demand only, capped at 16 MiB of decoded response body and coalesced in flight. Expose it only through the authorized Stage 04 flow. No image payload is persisted. [Policy and stage scope](TMT_ARCHITECTURE_REPLACEMENT_PLAN.md#approved-replacement-rules).
+
 ## 1. สถาปัตยกรรม
 
 ```text

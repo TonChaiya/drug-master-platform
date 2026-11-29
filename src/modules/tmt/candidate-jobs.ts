@@ -1,11 +1,12 @@
 import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { aggregateManifest, inspectTmtDatasetTable, seedTmtDatasetBatch } from "@/modules/standards/dataset-release-mysql";
 import { TMT_TABLES } from "@/modules/standards/tmt-dataset-tables";
-import { RemoteResponseError } from "@/modules/standards/tmt-client";
+import { RemoteResponseError, TmtApiError, TmtResponseError } from "@/modules/standards/tmt-client";
 import { buildCandidatePlan, candidatePlanSchema, isPinnedTmtVersion, type CandidateRequest } from "./candidate-plan";
 import { auditCandidate, checkCandidateInvariants, lockTmtWriter, readCandidateInvariantReport, requireCandidateAdmin, tmtTransaction } from "./candidate-lifecycle";
 import { readTmtPointer } from "./candidate-pointer";
 import { TmtSyncRepository, type TmtDataWarning } from "./persistence";
+import { isTransientTmtError } from "./retry";
 import type { TmtSyncSource } from "./sync";
 
 const MAX_STEP_ATTEMPTS = 4;
@@ -221,6 +222,8 @@ export async function readCandidateOperations(pool: Pool) {
 
 function errorCode(error: unknown): string {
   if (error instanceof RemoteResponseError) return `TMT_HTTP_${error.status}`;
+  if (error instanceof TmtApiError) return error.code;
+  if (error instanceof TmtResponseError) return "TMT_INVALID_RESPONSE";
   if (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name)) return "TMT_TIMEOUT";
   if (error instanceof Error && /^TMT_[A-Z_]+$/.test(error.message)) return error.message;
   return "TMT_STEP_FAILED";
@@ -323,7 +326,7 @@ export async function processTmtCandidateDelivery(pool: Pool, id: string, source
   } catch (error) {
     const code = errorCode(error);
     if (code === "TMT_WORKER_FENCE_EXPIRED" || code === "TMT_ACTIVE_DATASET_CHANGED") throw error;
-    const retryable = /^TMT_(?:HTTP_429|HTTP_5\d\d|TIMEOUT|STEP_FAILED)$/.test(code);
+    const retryable = isTransientTmtError(error) || code === "TMT_STEP_FAILED";
     const retry = retryable && claim.attempts < MAX_STEP_ATTEMPTS;
     await withFence(async (tx) => {
       if (retry) await tx.execute("UPDATE tmt_candidate_jobs SET status='queued',error_code=? WHERE dataset_id=?", [claim.error_code === RECOVERY ? RECOVERY : code, id]);

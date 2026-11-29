@@ -20,6 +20,8 @@
 
 ตั้งแต่ 2026-11-28 งานแทนที่สถาปัตยกรรม TMT ใช้ roadmap เดียวข้างต้น แยกจากแผนหกระยะที่ปิดแล้ว ต้องคง TMT/TTMT อิสระ ใช้ authoritative TMT read path เดียว และแยกอนุมัติ Production cutover จากการลบข้อมูลเดิม ห้ามเข้าถึง port `3333` หรือ `jhcisdb` และห้ามตรวจ แก้ ลบ เปิดเผย หรือ commit ไฟล์ secrets/credentials ระหว่างงาน roadmap นี้
 
+ตั้งแต่ Stage 01 เป็นต้นไป เมื่อ acceptance criteria และ checks ที่จำเป็นของ stage นั้นผ่าน ให้ commit และ push อัตโนมัติเฉพาะ `refactor/tmt-architecture-replacement` จากนั้นยืนยันว่า remote branch ตรงกับ commit และ HEAD ของ `main` ทั้งในเครื่องและบน remote ไม่เปลี่ยนจากค่าก่อน push. ใช้ผลตรวจที่ผ่านแล้วเมื่อ scope ยังตรงกัน. รายงานสิ่งที่เปลี่ยน ผลตรวจ SHA และ blocker ที่เหลือ. หาก check ที่จำเป็นไม่ผ่าน ให้หยุดและแจ้ง blocker. หยุดหลังจบแต่ละ stage เพื่อรออนุมัติก่อนเริ่ม stage ถัดไป. การอนุมัตินี้ไม่ครอบคลุม merge เข้า `main`, deploy, แก้ Production หรือลบข้อมูลเก่า ซึ่งต้องได้รับอนุมัติแยกจากเจ้าของ.
+
 ---
 
 ## Ponytail: โหมด lazy senior dev

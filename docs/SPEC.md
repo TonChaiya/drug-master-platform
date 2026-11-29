@@ -164,6 +164,10 @@ Implementation status อยู่ใน `PROJECT_STATUS.md`; ประวัต
 
 **2026-11-28 — Official contract and scope.** The local `tmtapi_manual.pdf` is authoritative where explicit, covering 18 JSON POST endpoints and 15 date-window endpoints. The four endpoints highlighted below supply the fields used for mapping and export. For the complete contract, confirmed implementation gaps and unresolved upstream semantics, see the [endpoint audit](TMT_ARCHITECTURE_REPLACEMENT_PLAN.md#official-api-and-prior-audit). The replacement and its storage design are future work. The production rules below continue to apply to their documented modes.
 
+**2026-11-29 — Stage 01 contract.** An HTTP 200 response also needs `success: "true"`; the date-window payload must contain calendar dates with begin ≤ end. Versioned execution requires a valid `YYYYMMDD` from `/version`. A request window is not a filter on returned source rows. HTTPS, certificate verification and TLS 1.2+ are required; credentials and bearer headers never follow redirects. See the [Stage 01 policy](TMT_ARCHITECTURE_REPLACEMENT_PLAN.md#approved-replacement-rules) for expiry, retries and local verification scope.
+
+**Images.** `/image` is an on-demand server request for the selected TPUID. Preserve `pill`, `pills`, pack identity, level, size, units and all variants across the six views. Stage 04 will add “ดูรูปยา” with authorization, bounded responses, sanitized errors and duplicate-request protection. No Full/Incremental bulk retrieval, persistent Base64/BLOB/binary images or paid image storage. `/imagelist` exposes only TPU identity, FSN and image change date. It does not establish image deletion. Metadata persistence is deferred to Stage 02/03.
+
 **Authentication** — `POST {base}/token` body `{username, password}` ตอบ `{create, expire, token}`
 endpoint อื่นใช้ `Authorization: Bearer <token>` โดยไม่ encode token · TLS verification ต้องเปิดใน production
 Credential เป็น server-only secret และค่าที่เคยเผยแพร่ต้อง rotate ก่อนใช้งานจริง
