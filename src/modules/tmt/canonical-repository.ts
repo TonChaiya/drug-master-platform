@@ -12,6 +12,8 @@ export type TmtReadSnapshot = {
   storage: "canonical" | "pre_cutover";
 };
 
+const tiDbReadTransactions = new WeakMap<Pool, boolean>();
+
 /** All statements of a canonical TMT read use this connection and its pinned root. */
 export async function withTmtReadTransaction<T>(
   pool: Pool,
@@ -19,8 +21,18 @@ export async function withTmtReadTransaction<T>(
 ): Promise<T> {
   const connection = await pool.getConnection();
   try {
+    let tiDb = tiDbReadTransactions.get(pool);
+    if (tiDb === undefined) {
+      const [[server]] = await connection.query<RowDataPacket[]>("SELECT VERSION() AS version");
+      if (typeof server?.version !== "string" || !server.version) throw new Error("TMT_DATABASE_VERSION_UNAVAILABLE");
+      tiDb = /-TiDB-/i.test(server.version);
+      tiDbReadTransactions.set(pool, tiDb);
+    }
     await connection.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-    await connection.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
+    // TiDB rejects transaction READ ONLY by default. These callbacks issue
+    // SELECTs and read the accepted pointer first to pin the RR snapshot.
+    if (tiDb) await connection.beginTransaction();
+    else await connection.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
     const value = await read(connection);
     await connection.commit();
     return value;

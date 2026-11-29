@@ -635,3 +635,7 @@ The logical publication UUID and generation identify an operation. Content queri
 TPU images are requested by the signed-in user and served privately without caching. The client coalesces concurrent requests for the same TPU, limits the decoded upstream response to 16 MiB and sets an 18-second upstream deadline. The route serves only recognized raster data for the requested TPU with a 4,000,000-byte JSON cap, below the [Vercel response limit](https://vercel.com/docs/functions/limitations#request-body-size). Missing images and oversized or failed responses affect only the image section. Browser storage and database payload persistence are excluded.
 
 Run the synthetic consumer integration with `TMT_ARCHITECTURE_LOCAL_FIXTURE=1 pnpm exec vitest run tests/tmt-atomic-mysql.test.ts` (set the variable in the current shell on Windows). That fixture accepts only the dedicated schema, verifies the server/version, checks migration hashes on reuse, and retains synthetic test data. Use the fixture only in an environment dedicated to the replacement branch.
+
+### Stage 05 isolated verification checkpoint
+
+The canonical reader uses repeatable-read isolation on both supported engines. MySQL keeps its read-only transaction. TiDB uses its standard transaction start and reads the accepted pointer first. Do not change TiDB no-op settings to enable MySQL-specific transaction syntax. The partial v0.8.28 checkpoint records measured results, synthetic local restore and three remaining pre-cutover gates in [Stage 05 verification](TMT_ISOLATED_VERIFICATION.md).

@@ -20,7 +20,7 @@ import { mappingWorklistV2 } from "@/modules/mappings/v2-worklist";
 import { createExport, createExportPreview } from "@/modules/exports/service";
 import { splitMigrationStatements } from "@/db/migration-0018-guard";
 import { assertTmtTransactionBudget, canonicalTmtManifest } from "@/modules/tmt/atomic-dataset";
-import { acceptTmtCandidate, processTmtCandidateDelivery, readCandidateOperations } from "@/modules/tmt/candidate-jobs";
+import { acceptTmtCandidate, processTmtCandidateDelivery, readCandidateOperations, resumeTmtCandidate } from "@/modules/tmt/candidate-jobs";
 import { applyAtomicTmtDelta } from "@/modules/tmt/atomic-publication";
 import { activateTmtDataset, tmtTransaction } from "@/modules/tmt/candidate-lifecycle";
 import { withTmtReadSnapshot } from "@/modules/tmt/canonical-repository";
@@ -253,6 +253,22 @@ test.skipIf(!laragon && (!pipe || !fixture))("isolated MySQL 0022: canonical con
     });
     assert.equal(downloaded.rowCount, 3);
     assert.equal((await createExportPreview(facilityId, "manual-changes")).candidates.length, 0);
+    const replay = randomUUID();
+    await acceptTmtCandidate(sql, { id: replay, actor, mode: "incremental" }, source, dispatch, now(nextDate));
+    // Recover a continuation lost before its first delivery, without reseeding.
+    await sql.execute("UPDATE tmt_candidate_jobs SET updated_at=UTC_TIMESTAMP()-INTERVAL 11 MINUTE WHERE dataset_id=?", [replay]);
+    await resumeTmtCandidate(sql, replay, actor, source, dispatch);
+    await advance(replay);
+    const repeat = (await readCandidateOperations(sql)).jobs.find((job) => job.id === replay);
+    assert.equal(repeat?.status, "validated");
+    assert.equal(repeat?.completed, repeat?.total);
+    assert.equal(repeat?.manifestCompleted, 15);
+    assert.equal(repeat?.written, 0, "repeat against the published root must stage no unchanged rows");
+    const [[staged]] = await sql.execute<RowDataPacket[]>(
+      "SELECT (SELECT COUNT(*) FROM tmt_dataset_tpu WHERE dataset_id=?) + (SELECT COUNT(*) FROM tmt_dataset_imagelist WHERE dataset_id=?) AS total",
+      [replay, replay],
+    );
+    assert.equal(Number(staged.total), 0);
     const reverted = await activateTmtDataset(sql, { actor, datasetId: full, generation: generation + 2, action: "rollback" });
     assert.equal(reverted.generation, generation + 3);
     assert.equal(await readName(sql, full), "initial");
