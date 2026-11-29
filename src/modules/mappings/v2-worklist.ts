@@ -10,6 +10,8 @@ import {
 import { latestImport } from "@/modules/catalog/service";
 import { classifyMappingLifecycle, type MappingLifecycleStatus } from "./lifecycle";
 import { loadMappedStandardsV2, mappingV2IdentityKey, mappingV2IdentityForDrug } from "./v2-consumer";
+import { withTmtConsumerRead } from "@/modules/tmt/consumer-read";
+import { tmtAtomicPublicationEnabled } from "@/modules/tmt/feature";
 import { readStandardDatasetSelection, type StandardDatasetSelection } from "@/modules/standards/dataset-selection";
 
 export type V2WorklistStatusFilter = "all" | "mapped" | "pending" | "needs_review";
@@ -60,16 +62,20 @@ export async function mappingWorklistV2(options: {
   page?: number;
   pageSize?: number;
   dataset?: StandardDatasetSelection | null;
-}): Promise<V2WorklistResult> {
+}, database: Pick<typeof db, "select"> = db): Promise<V2WorklistResult> {
+  if (database === db && options.dataset === undefined && options.drugType !== "10" && tmtAtomicPublicationEnabled()) {
+    return withTmtConsumerRead((tmt, snapshotDb) =>
+      mappingWorklistV2({ ...options, dataset: tmt.readiness.ready ? tmt.release ?? null : null }, snapshotDb));
+  }
   const pageSize = Math.min(Math.max(options.pageSize ?? 30, 1), 200);
   const page = Math.max(options.page ?? 1, 1);
   const status = options.status ?? "pending";
   const drugType = options.drugType ?? "all";
   const release = options.dataset === undefined ? await readStandardDatasetSelection(undefined, drugType !== "10") : options.dataset ?? undefined;
   const tmtAvailable = options.dataset !== null && drugType !== "10";
-  const latest = await latestImport(options.facilityId);
+  const latest = await latestImport(options.facilityId, database);
   const latestCatalog = alias(drugCatalogRows, "v2_worklist_latest_catalog");
-  const history = db
+  const history = database
     .select({ facilityId: drugCatalogRows.facilityId, hospdrugcode: drugCatalogRows.hospdrugcode })
     .from(drugCatalogRows)
     .where(eq(drugCatalogRows.facilityId, options.facilityId))
@@ -133,7 +139,7 @@ export async function mappingWorklistV2(options: {
   if (status === "mapped") conditions.push(sql`${drugMappings.id} IS NOT NULL AND NOT (${needsReview})`);
   const where = and(...conditions);
 
-  const [counted] = await db
+  const [counted] = await database
     .select({ total: count().as("total") })
     .from(sourceDrugs)
     .leftJoin(drugMappings, and(eq(drugMappings.sourceDrugId, sourceDrugs.id), eq(drugMappings.facilityId, sourceDrugs.facilityId)))
@@ -141,7 +147,7 @@ export async function mappingWorklistV2(options: {
     .leftJoin(latestCatalog, latestJoin)
     .leftJoin(history, and(eq(history.facilityId, sourceDrugs.facilityId), eq(history.hospdrugcode, sourceDrugs.drugcode)))
     .where(where);
-  const rows = await db.select({
+  const rows = await database.select({
     sourceDrugId: sourceDrugs.id,
     drugcode: sourceDrugs.drugcode,
     drugname: sourceDrugs.drugname,
@@ -177,7 +183,7 @@ export async function mappingWorklistV2(options: {
     const identity = row.mappingId ? mappingV2IdentityForDrug(row, tmtAvailable) : null;
     return identity ? [identity] : [];
   });
-  const standards = await loadMappedStandardsV2(identities, db, release);
+  const standards = await loadMappedStandardsV2(identities, database, release);
   const classified = rows.map((row) => {
     const identity = row.mappingId ? mappingV2IdentityForDrug(row, tmtAvailable) : null;
     const standard = identity ? standards.get(mappingV2IdentityKey(identity)) : null;
@@ -189,7 +195,7 @@ export async function mappingWorklistV2(options: {
       standardValid: row.mappingId ? standard?.eligible ?? false : undefined,
       inLatestCatalog: Boolean(row.latestCatalogRowId),
       latestCatalogTmtid: row.latestCatalogTmtid,
-      everInCatalog: Boolean(row.everInCatalog),
+      everInCatalog: Number(row.everInCatalog) === 1,
       reviewAcknowledgement: row.acknowledgedMappingUpdatedAt && row.acknowledgedCatalogPresent !== null
         ? { mappingUpdatedAt: row.acknowledgedMappingUpdatedAt, catalogPresent: row.acknowledgedCatalogPresent, catalogTmtid: row.acknowledgedCatalogTmtid }
         : null,

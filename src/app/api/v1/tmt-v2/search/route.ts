@@ -1,11 +1,10 @@
 import { z } from "zod";
-import { dbPool } from "@/db/client";
 import { apiJson, unauthorized } from "@/lib/api-response";
 import { currentUser } from "@/modules/auth/session";
 import { tmtV2BrowserEnabled } from "@/modules/tmt/feature";
 import { searchTmt } from "@/modules/tmt/search";
-import { requireTmtV2Ready } from "@/modules/tmt/readiness";
-import type { StandardDatasetSelection } from "@/modules/standards/dataset-selection";
+import { withTmtConsumerRead } from "@/modules/tmt/consumer-read";
+import { TMT_GENERATION_CHANGED, TMT_GENERATION_HEADER } from "@/modules/tmt/generation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -45,22 +44,21 @@ export async function GET(request: Request) {
   if (!tmtV2BrowserEnabled()) {
     return apiJson({ ok: false, errorCode: "TMT_V2_BROWSER_DISABLED", message: "TMT Browser ยังไม่เปิดใช้งาน" }, 503);
   }
-  const pool = dbPool();
-  let release: StandardDatasetSelection | undefined;
-  try {
-    release = await requireTmtV2Ready(pool);
-  } catch {
-    return apiJson({ ok: false, errorCode: "TMT_V2_NOT_READY", message: "ข้อมูล TMT ยังไม่พร้อมใช้งาน" }, 503);
-  }
-
   const parsed = schema.safeParse(Object.fromEntries(new URL(request.url).searchParams.entries()));
   if (!parsed.success) return apiJson({ ok: false, errorCode: "INVALID_QUERY", message: "ตัวกรองไม่ถูกต้อง" }, 400);
 
   try {
-    const { q, ...filters } = parsed.data;
-    const searchFilters = { ...filters, ...(q ? { query: q } : {}) };
-    const rows = release ? await searchTmt(pool, searchFilters, release) : await searchTmt(pool, searchFilters);
-    return apiJson({ ok: true, rows, count: rows.length });
+    return await withTmtConsumerRead(async ({ release, readiness }, _database, pool) => {
+      const expected = request.headers.get(TMT_GENERATION_HEADER);
+      if (expected !== null && expected !== release?.releaseId) {
+        return apiJson({ ok: false, errorCode: "STANDARD_DATASET_CHANGED", message: TMT_GENERATION_CHANGED }, 409);
+      }
+      if (!readiness.ready) return apiJson({ ok: false, errorCode: "TMT_V2_NOT_READY", message: "ข้อมูล TMT ยังไม่พร้อมใช้งาน" }, 503);
+      const { q, ...filters } = parsed.data;
+      const searchFilters = { ...filters, ...(q ? { query: q } : {}) };
+      const rows = release ? await searchTmt(pool, searchFilters, release) : await searchTmt(pool, searchFilters);
+      return apiJson({ ok: true, rows, count: rows.length, generation: release?.tmtAssurance ? release.releaseId : undefined });
+    });
   } catch {
     console.error("tmt_v2.browser_search_failed");
     return apiJson({ ok: false, errorCode: "TMT_V2_SEARCH_FAILED", message: "ค้นหาข้อมูล TMT ไม่สำเร็จ" }, 500);

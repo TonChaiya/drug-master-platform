@@ -1,6 +1,7 @@
 import { and, asc, count, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { facilities, users } from "@/db/schema";
+import type { TmtConsumerContext } from "@/modules/tmt/readiness";
 import { agentFacilitySummaries } from "@/modules/agent/queries";
 import { emptyMappingLifecycleSummary, mappingLifecycleSummaries } from "@/modules/mappings/summary";
 
@@ -38,14 +39,14 @@ export interface FacilitySummary {
  * The admin overview: one long row per facility, details on demand
  * (docs/SPEC.md).
  */
-export async function facilitySummaries(): Promise<FacilitySummary[]> {
+export async function facilitySummaries(database = db, tmt?: TmtConsumerContext): Promise<FacilitySummary[]> {
   const [rows, mappingByFacility, agentByFacility, accounts] = await Promise.all([
     db
       .select({ facilityId: facilities.id, facilityCode: facilities.facilityCode, facilityName: facilities.facilityName })
       .from(facilities)
       .where(eq(facilities.status, "active"))
       .orderBy(asc(facilities.facilityCode)),
-    mappingLifecycleSummaries(),
+    mappingLifecycleSummaries(undefined, database, tmt),
     agentFacilitySummaries(),
     db
       .select({

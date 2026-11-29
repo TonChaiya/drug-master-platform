@@ -12,7 +12,10 @@ import type { TmtConceptDetail } from "@/modules/tmt/detail";
 import type { TmtSearchResult } from "@/modules/tmt/browser";
 import type { TmtRelationshipEdge } from "@/modules/tmt/graph";
 
-type SearchResponse = { ok?: boolean; rows?: TmtSearchResult[]; message?: string };
+import { TMT_GENERATION_HEADER } from "@/modules/tmt/generation";
+import { TmtDrugImages } from "@/components/tmt/tmt-drug-images";
+
+type SearchResponse = { ok?: boolean; rows?: TmtSearchResult[]; message?: string; generation?: string };
 type DetailResponse = { ok?: boolean; detail?: TmtConceptDetail; message?: string };
 
 const LEVELS = ["subs", "vtm", "gp", "gpu", "gpp", "tp", "tpu", "tpp"] as const;
@@ -84,7 +87,7 @@ function RelationshipList({ title, rows, onOpen }: { title: string; rows: TmtRel
   );
 }
 
-export function TmtBrowser({ mode = "compact" }: { mode?: "compact" | "advanced" }) {
+export function TmtBrowser({ mode = "compact", generation }: { mode?: "compact" | "advanced"; generation?: string }) {
   const [query, setQuery] = useState(() => resetTmtBrowserFilters().query);
   const [tmtId, setTmtId] = useState(() => resetTmtBrowserFilters().tmtId);
   const [fsn, setFsn] = useState(() => resetTmtBrowserFilters().fsn);
@@ -95,6 +98,7 @@ export function TmtBrowser({ mode = "compact" }: { mode?: "compact" | "advanced"
   const [level, setLevel] = useState(() => resetTmtBrowserFilters().level);
   const [status, setStatus] = useState(() => resetTmtBrowserFilters().status);
   const [eligibility, setEligibility] = useState(() => resetTmtBrowserFilters().eligibility);
+  const [searchGeneration, setSearchGeneration] = useState(generation);
   const [rows, setRows] = useState<TmtSearchResult[]>([]);
   const [detail, setDetail] = useState<TmtConceptDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -132,10 +136,11 @@ export function TmtBrowser({ mode = "compact" }: { mode?: "compact" | "advanced"
     if (status) params.set("status", status);
     if (eligibility) params.set("mappingEligible", eligibility);
     try {
-      const response = await fetch(`/api/v1/tmt-v2/search?${params}`);
+      const response = await fetch(`/api/v1/tmt-v2/search?${params}`, { headers: generation ? { [TMT_GENERATION_HEADER]: generation } : {} });
       const result = (await response.json()) as SearchResponse;
       if (current !== requestId.current) return;
       if (!response.ok || !result.ok) throw new Error(result.message || "ค้นหาข้อมูล TMT ไม่สำเร็จ");
+      setSearchGeneration(result.generation ?? generation);
       setRows(result.rows ?? []);
       setDetail(null);
     } catch (cause) {
@@ -168,9 +173,10 @@ export function TmtBrowser({ mode = "compact" }: { mode?: "compact" | "advanced"
     const current = requestId.current + 1;
     requestId.current = current;
     setDetailLoading(true);
+    setDetail(null);
     setError(null);
     try {
-      const response = await fetch(`/api/v1/tmt-v2/concepts/${encodeURIComponent(tmtId)}?depth=2&maxNodes=200`);
+      const response = await fetch(`/api/v1/tmt-v2/concepts/${encodeURIComponent(tmtId)}?depth=2&maxNodes=200`, { headers: searchGeneration ? { [TMT_GENERATION_HEADER]: searchGeneration } : {} });
       const result = (await response.json()) as DetailResponse;
       if (current !== requestId.current) return;
       if (!response.ok || !result.ok || !result.detail) throw new Error(result.message || "โหลดรายละเอียด TMT ไม่สำเร็จ");
@@ -268,6 +274,7 @@ export function TmtBrowser({ mode = "compact" }: { mode?: "compact" | "advanced"
                   <dl className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Values label="Concept FSN" value={detail.concept.conceptFsn} /><Values label="เวอร์ชันข้อมูล TMT" value={detail.concept.sourceVersion} /><Values label="ผู้ผลิต" value={detail.concept.manufacturer} /><Values label="สถานะ" value={statusLabel(detail.concept.status)} /></dl>
                 </section>
 
+                {detail.concept.level === "tpu" ? <TmtDrugImages key={detail.concept.tmtId} tpuid={detail.concept.tmtId} generation={searchGeneration} /> : null}
                 <Alert tone={detail.concept.mappingEligible ? "success" : "warning"} title={detail.concept.mappingEligible ? "พร้อมสำหรับการจับคู่" : "ยังไม่พร้อมสำหรับการจับคู่"}>{detail.concept.mappingEligibilityReason}</Alert>
 
                 {detail.masterTmt ? <section><h3 className="type-card-title">รายละเอียด MasterTMT</h3><dl className="mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-3"><Values label="ชื่อการค้า" value={detail.masterTmt.tradeName} /><Values label="ตัวยาสำคัญ" value={detail.masterTmt.activeIngredient} /><Values label="ความแรง" value={detail.masterTmt.strength} /><Values label="รูปแบบยา" value={detail.masterTmt.dosageForm} /><Values label="ปริมาณ" value={[detail.masterTmt.contentValue, detail.masterTmt.contentUnit].filter(Boolean).join(" ")} /><Values label="หน่วยจ่าย" value={detail.masterTmt.dispensingUnit} /></dl></section> : null}

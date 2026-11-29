@@ -14,7 +14,7 @@ import { buildDrugCatWorkbook, exportFilename } from "./writer";
 import { activeStandardReleaseEnabled, independentTmtDatasetsEnabled, tmtV2ExportEnabled } from "@/modules/tmt/feature";
 import { lockStandardDatasetSelection, type StandardDatasetSelection } from "@/modules/standards/dataset-selection";
 import { isTmtPointerUnavailable } from "@/modules/tmt/candidate-pointer";
-import { readTmtConsumerContext } from "@/modules/tmt/readiness";
+import { withTmtConsumerRead } from "@/modules/tmt/consumer-read";
 
 export interface ExportBundle {
   filename: string;
@@ -46,9 +46,10 @@ export async function createExportPreview(
   facilityId: string,
   selection: ExportSelection,
 ): Promise<{ candidates: ExportCandidate[]; previewToken: string }> {
-  const tmt = tmtV2ExportEnabled() ? await readTmtConsumerContext() : undefined;
-  const release = tmt?.readiness.ready === false ? null : tmt?.release;
-  const candidates = await (await exportCandidateBuilder(release))(facilityId, selection);
+  const { release, candidates } = await withTmtConsumerRead(async (tmt, database) => {
+    const release = tmtV2ExportEnabled() ? tmt.readiness.ready ? tmt.release : null : undefined;
+    return { release, candidates: await (await exportCandidateBuilder(release))(facilityId, selection, database) };
+  }, tmtV2ExportEnabled());
   const previewToken = randomBytes(32).toString("hex");
   const now = new Date();
   await db.insert(exportPreviewTokens).values({

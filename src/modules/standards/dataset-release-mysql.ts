@@ -84,11 +84,13 @@ async function inspectTables(
   for (const definition of definitions) {
     const columns = definition.sourceTable === definition.targetTable
       ? await tableColumns(executor, definition.targetTable) : await compatibleColumns(executor, definition);
-    const selection = columns.map((name) => {
+    const selection = exactKeys ? columns.map((name) => {
       const column = quote(name);
       return exactKeys && definition.primaryKey.includes(name) && /^(?:.*id|tpucode|concept[12])$/.test(name)
         ? `CAST(m.${column} AS CHAR) AS ${column}` : `m.${column}`;
-    }).join(",");
+    }).join(",") : columns.map(quote).join(",");
+    const alias = exactKeys ? " m" : "";
+    const order = definition.primaryKey.map((key) => (exactKeys ? "m." : "") + quote(key)).join(",");
     const hash = createHash("sha256");
     let rowCount = 0;
     for (let offset = 0; ; offset += batchSize) {
@@ -96,7 +98,7 @@ async function inspectTables(
       const params: Array<string | number> = datasetId ? [datasetId, batchSize, offset] : [batchSize, offset];
       // TiDB Serverless rejects prepared LIMIT/OFFSET parameters. mysql2 formats these bounded values on the text protocol.
       const [rows] = await executor.query<RowDataPacket[]>(
-        `SELECT ${selection} FROM ${quote(datasetId ? definition.targetTable : definition.sourceTable)} m${where} ORDER BY ${definition.primaryKey.map((key) => "m." + quote(key)).join(",")} LIMIT ? OFFSET ?`,
+        `SELECT ${selection} FROM ${quote(datasetId ? definition.targetTable : definition.sourceTable)}${alias}${where} ORDER BY ${order} LIMIT ? OFFSET ?`,
         params,
       );
       for (const row of rows) {

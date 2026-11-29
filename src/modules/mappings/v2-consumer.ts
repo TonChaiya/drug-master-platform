@@ -5,6 +5,8 @@ import {
   tmtDatasetConcepts,
   tmtDatasetMastertmt,
   tmtDatasetNlem,
+  tmtDatasetRawNlem,
+  tmtDatasetRawRegno,
   tmtDatasetRegno,
   tmtMastertmt,
   tmtNlem,
@@ -333,17 +335,19 @@ async function loadVersionedMappedStandardsV2(
   database: V2ConsumerDb,
   release: StandardDatasetSelection,
 ): Promise<Map<string, ResolvedMappedStandardV2>> {
+  const nlemTable = release.tmtStorage === "canonical" ? tmtDatasetRawNlem : tmtDatasetNlem;
+  const regnoTable = release.tmtStorage === "canonical" ? tmtDatasetRawRegno : tmtDatasetRegno;
   const latestNlemDates = database
-    .select({ datasetId: tmtDatasetNlem.datasetId, tpuid: tmtDatasetNlem.tpuid, changeDate: max(tmtDatasetNlem.changeDate).as("latest_change_date") })
-    .from(tmtDatasetNlem)
-    .where(and(eq(tmtDatasetNlem.datasetId, release.tmtDatasetId), tmtCodes.length ? inArray(tmtDatasetNlem.tpuid, tmtCodes) : eq(tmtDatasetNlem.tpuid, -1n)))
-    .groupBy(tmtDatasetNlem.datasetId, tmtDatasetNlem.tpuid)
+    .select({ datasetId: nlemTable.datasetId, tpuid: nlemTable.tpuid, changeDate: max(nlemTable.changeDate).as("latest_change_date") })
+    .from(nlemTable)
+    .where(and(eq(nlemTable.datasetId, release.tmtDatasetId), tmtCodes.length ? inArray(nlemTable.tpuid, tmtCodes) : eq(nlemTable.tpuid, -1n)))
+    .groupBy(nlemTable.datasetId, nlemTable.tpuid)
     .as("latest_versioned_consumer_nlem");
   const latestRegnoDates = database
-    .select({ datasetId: tmtDatasetRegno.datasetId, tpuid: tmtDatasetRegno.tpuid, changeDate: max(tmtDatasetRegno.changeDate).as("latest_change_date") })
-    .from(tmtDatasetRegno)
-    .where(and(eq(tmtDatasetRegno.datasetId, release.tmtDatasetId), tmtCodes.length ? inArray(tmtDatasetRegno.tpuid, tmtCodes) : eq(tmtDatasetRegno.tpuid, -1n)))
-    .groupBy(tmtDatasetRegno.datasetId, tmtDatasetRegno.tpuid)
+    .select({ datasetId: regnoTable.datasetId, tpuid: regnoTable.tpuid, changeDate: max(regnoTable.changeDate).as("latest_change_date") })
+    .from(regnoTable)
+    .where(and(eq(regnoTable.datasetId, release.tmtDatasetId), tmtCodes.length ? inArray(regnoTable.tpuid, tmtCodes) : eq(regnoTable.tpuid, -1n)))
+    .groupBy(regnoTable.datasetId, regnoTable.tpuid)
     .as("latest_versioned_consumer_regno");
 
   const [tmtRows, nlemRows, regnoRows, ttmtRows] = await Promise.all([
@@ -372,17 +376,17 @@ async function loadVersionedMappedStandardsV2(
       : Promise.resolve([]),
     tmtCodes.length
       ? database
-          .select({ tpuid: tmtDatasetNlem.tpuid, changeDate: tmtDatasetNlem.changeDate, value: tmtDatasetNlem.nlem })
-          .from(tmtDatasetNlem)
-          .innerJoin(latestNlemDates, and(eq(latestNlemDates.datasetId, tmtDatasetNlem.datasetId), eq(latestNlemDates.tpuid, tmtDatasetNlem.tpuid), eq(latestNlemDates.changeDate, tmtDatasetNlem.changeDate)))
-          .where(eq(tmtDatasetNlem.datasetId, release.tmtDatasetId))
+          .select({ tpuid: nlemTable.tpuid, changeDate: nlemTable.changeDate, value: nlemTable.nlem })
+          .from(nlemTable)
+          .innerJoin(latestNlemDates, and(eq(latestNlemDates.datasetId, nlemTable.datasetId), eq(latestNlemDates.tpuid, nlemTable.tpuid), eq(latestNlemDates.changeDate, nlemTable.changeDate)))
+          .where(eq(nlemTable.datasetId, release.tmtDatasetId))
       : Promise.resolve([]),
     tmtCodes.length
       ? database
-          .select({ tpuid: tmtDatasetRegno.tpuid, changeDate: tmtDatasetRegno.changeDate, value: tmtDatasetRegno.regno })
-          .from(tmtDatasetRegno)
-          .innerJoin(latestRegnoDates, and(eq(latestRegnoDates.datasetId, tmtDatasetRegno.datasetId), eq(latestRegnoDates.tpuid, tmtDatasetRegno.tpuid), eq(latestRegnoDates.changeDate, tmtDatasetRegno.changeDate)))
-          .where(eq(tmtDatasetRegno.datasetId, release.tmtDatasetId))
+          .select({ tpuid: regnoTable.tpuid, changeDate: regnoTable.changeDate, value: regnoTable.regno })
+          .from(regnoTable)
+          .innerJoin(latestRegnoDates, and(eq(latestRegnoDates.datasetId, regnoTable.datasetId), eq(latestRegnoDates.tpuid, regnoTable.tpuid), eq(latestRegnoDates.changeDate, regnoTable.changeDate)))
+          .where(eq(regnoTable.datasetId, release.tmtDatasetId))
       : Promise.resolve([]),
     ttmtCodes.length && release.ttmtDatasetId
       ? database

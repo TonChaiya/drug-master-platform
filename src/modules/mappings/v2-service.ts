@@ -7,7 +7,8 @@ import { MappingRuleError, normalizeSpecPrep, resolveProductCategory, standardTy
 import { MappingV2RuleError, requireEligibleMappingV2Standard, type MappingStandardSource } from "./v2";
 import { decideUpdateFlagWithSnapshot } from "./update-flag";
 import { lockStandardDatasetSelection } from "@/modules/standards/dataset-selection";
-import { independentTmtDatasetsEnabled } from "@/modules/tmt/feature";
+import { TMT_GENERATION_CHANGED } from "@/modules/tmt/generation";
+import { independentTmtDatasetsEnabled, tmtAtomicPublicationEnabled } from "@/modules/tmt/feature";
 
 export interface SaveV2MappingInput {
   facilityId: string;
@@ -20,6 +21,7 @@ export interface SaveV2MappingInput {
   specPrep?: string | null;
   notes?: string | null;
   confirmReview?: boolean;
+  expectedGeneration?: string;
 }
 
 function today(): string {
@@ -53,6 +55,10 @@ export async function saveV2Mapping(input: SaveV2MappingInput): Promise<{
     const release = await lockStandardDatasetSelection(tx, input.standardSource === "TMT");
     if (input.standardSource === "TMT" && independentTmtDatasetsEnabled() && !release) {
       throw new MappingV2RuleError("TMT_V2_NOT_READY", "ข้อมูล TMT ยังไม่พร้อมใช้งาน");
+    }
+    if (input.standardSource === "TMT"
+      && (input.expectedGeneration || tmtAtomicPublicationEnabled()) && (!input.expectedGeneration || release?.releaseId !== input.expectedGeneration)) {
+      throw new MappingV2RuleError("STANDARD_DATASET_CHANGED", TMT_GENERATION_CHANGED);
     }
     const standard = await requireEligibleMappingV2Standard({
       source: input.standardSource, code: input.standardCode, level: input.standardLevel, productCat,

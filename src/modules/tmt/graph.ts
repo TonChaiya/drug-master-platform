@@ -58,7 +58,7 @@ function edge(row: RowDataPacket, direction: "inbound" | "outbound"): TmtRelatio
   };
 }
 
-async function loadEdgesForIds(pool: Pool, ids: string[], limit: number, release?: StandardDatasetSelection): Promise<TmtDirectRelationships> {
+async function loadEdgesForIds(pool: Pick<Pool, "query">, ids: string[], limit: number, release?: StandardDatasetSelection): Promise<TmtDirectRelationships> {
   if (ids.length === 0) return { inbound: [], outbound: [] };
   const placeholders = ids.map(() => "?").join(",");
   const relationships = release ? "tmt_dataset_relationships" : "tmt_relationship";
@@ -67,12 +67,12 @@ async function loadEdgesForIds(pool: Pool, ids: string[], limit: number, release
   const whereDataset = release ? "r.dataset_id=? AND " : "";
   const parameters = release ? [release.tmtDatasetId, ...ids, limit] : [...ids, limit];
   const [outbound] = await pool.query<RowDataPacket[]>(
-    `SELECT r.*,c.tmtid AS related_id,c.fsn AS related_fsn,c.level_name AS related_level,c.source_version AS related_version
+    `SELECT CAST(r.concept1 AS CHAR) AS concept1,CAST(r.concept2 AS CHAR) AS concept2,r.level_name1,r.level_name2,r.change_date,CAST(c.tmtid AS CHAR) AS related_id,c.fsn AS related_fsn,c.level_name AS related_level,c.source_version AS related_version
      FROM ${relationships} r LEFT JOIN ${concepts} c ON c.tmtid=r.concept2${joinDataset}
      WHERE ${whereDataset}r.concept1 IN (${placeholders}) ORDER BY r.concept1,r.concept2 LIMIT ?`, parameters,
   );
   const [inbound] = await pool.query<RowDataPacket[]>(
-    `SELECT r.*,c.tmtid AS related_id,c.fsn AS related_fsn,c.level_name AS related_level,c.source_version AS related_version
+    `SELECT CAST(r.concept1 AS CHAR) AS concept1,CAST(r.concept2 AS CHAR) AS concept2,r.level_name1,r.level_name2,r.change_date,CAST(c.tmtid AS CHAR) AS related_id,c.fsn AS related_fsn,c.level_name AS related_level,c.source_version AS related_version
      FROM ${relationships} r LEFT JOIN ${concepts} c ON c.tmtid=r.concept1${joinDataset}
      WHERE ${whereDataset}r.concept2 IN (${placeholders}) ORDER BY r.concept2,r.concept1 LIMIT ?`, parameters,
   );
@@ -82,12 +82,12 @@ async function loadEdgesForIds(pool: Pool, ids: string[], limit: number, release
   };
 }
 
-export async function loadDirectTmtRelationships(pool: Pool, tmtId: string, limit = 100, release?: StandardDatasetSelection): Promise<TmtDirectRelationships> {
+export async function loadDirectTmtRelationships(pool: Pick<Pool, "query">, tmtId: string, limit = 100, release?: StandardDatasetSelection): Promise<TmtDirectRelationships> {
   return loadEdgesForIds(pool, [tmtId], Math.min(Math.max(limit, 1), 200), release);
 }
 
 export async function traverseTmtGraph(
-  pool: Pool,
+  pool: Pick<Pool, "query">,
   startId: string,
   options: { maxDepth?: number; maxNodes?: number } = {},
   release?: StandardDatasetSelection,
@@ -95,7 +95,7 @@ export async function traverseTmtGraph(
   const maxDepth = Math.min(Math.max(options.maxDepth ?? 2, 0), 4);
   const maxNodes = Math.min(Math.max(options.maxNodes ?? 200, 1), 200);
   const conceptTable = release ? "tmt_dataset_concepts" : "tmt_concept";
-  const [startRows] = await pool.query<RowDataPacket[]>(`SELECT tmtid,fsn,level_name,source_version FROM ${conceptTable} WHERE ${release ? "dataset_id=? AND " : ""}tmtid=? LIMIT 1`, release ? [release.tmtDatasetId, startId] : [startId]);
+  const [startRows] = await pool.query<RowDataPacket[]>(`SELECT CAST(tmtid AS CHAR) AS tmtid,fsn,level_name,source_version FROM ${conceptTable} WHERE ${release ? "dataset_id=? AND " : ""}tmtid=? LIMIT 1`, release ? [release.tmtDatasetId, startId] : [startId]);
   const start = startRows[0];
   const nodes: TmtGraphNode[] = [{
     tmtId: startId,

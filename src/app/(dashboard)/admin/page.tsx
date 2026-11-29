@@ -5,6 +5,7 @@ import { formatBangkok } from "@/modules/facilities/queries";
 import { readTmtCredentialStatus } from "@/modules/standards/tmt-credentials";
 import { readInstallerLink } from "@/modules/agent/installer-link";
 import { listTtmtOperationImports, readTmtOperations } from "@/modules/tmt/operations";
+import { withTmtConsumerRead } from "@/modules/tmt/consumer-read";
 import { facilityCondition, mappedPercent } from "@/modules/admin/condition";
 import { Alert, Badge } from "@/components/ui/badge";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
@@ -29,15 +30,14 @@ export default async function AdminPage() {
   }
   if (user.role !== "admin") redirect("/dashboard");
 
-  const [summaries, users, pending, misconfiguredAdmins, facilitylessUsers, tmtStatus, installerLink, tmtOperations, ttmtImports] = await Promise.all([
-    facilitySummaries(),
+  const [[summaries, tmtOperations], users, pending, misconfiguredAdmins, facilitylessUsers, tmtStatus, installerLink, ttmtImports] = await Promise.all([
+    withTmtConsumerRead((tmt, database, executor) => Promise.all([facilitySummaries(database, tmt), readTmtOperations(database, executor)])),
     listUsers(),
     countPendingUsers(),
     countMisconfiguredAdmins(),
     countFacilitylessUsers(),
     readTmtCredentialStatus(),
     readInstallerLink(),
-    readTmtOperations(),
     listTtmtOperationImports(),
   ]);
   const tmtReadiness = tmtOperations.readiness;

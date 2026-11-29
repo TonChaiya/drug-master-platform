@@ -12,11 +12,12 @@ import { Field, FilterBar, SearchInput, SelectInput } from "@/components/ui/form
 import { EmptyState, ErrorState } from "@/components/ui/states";
 import { Pagination, Table, TableMessage, TableScroll, TableSkeleton } from "@/components/ui/table";
 import { IconCheck, IconClose, IconLink, IconPill, IconRefresh, IconSearch, IconStandards } from "@/components/ui/icons";
+import { TMT_GENERATION_HEADER } from "@/modules/tmt/generation";
 import type { TmtConceptDetail } from "@/modules/tmt/detail";
 import type { TmtSearchResult } from "@/modules/tmt/browser";
 import type { V2WorklistRow } from "@/modules/mappings/v2-worklist";
 
-type Worklist = { rows: V2WorklistRow[]; total: number; page: number; pageSize: number; pageCount: number };
+type Worklist = { rows: V2WorklistRow[]; total: number; page: number; pageSize: number; pageCount: number; generation?: string };
 type LifecycleFilter = "all" | "pending" | "needs_review" | "mapped";
 type DrugTypeFilter = "all" | "01" | "10";
 type StandardSearchStatus = "idle" | "short" | "loading" | "empty" | "ready" | "error";
@@ -122,6 +123,7 @@ export function V2MappingWorkbench({ reconcileAvailable }: { reconcileAvailable:
   const [busy, setBusy] = useState<string | null>(null);
   const [standardFilters, setStandardFilters] = useState<StandardFilterState>(EMPTY_STANDARD_FILTERS);
   const [standardSearchStatus, setStandardSearchStatus] = useState<StandardSearchStatus>("idle");
+  const [candidateGeneration, setCandidateGeneration] = useState<string>();
   const [tmtRows, setTmtRows] = useState<TmtSearchResult[]>([]);
   const [ttmtRows, setTtmtRows] = useState<TtmtResult[]>([]);
   const [detail, setDetail] = useState<TmtConceptDetail | null>(null);
@@ -144,7 +146,7 @@ export function V2MappingWorkbench({ reconcileAvailable }: { reconcileAvailable:
       if (!response.ok || !payload.ok) throw new Error(payload.message ?? "โหลดรายการยาไม่สำเร็จ");
       if (requestId !== requestIdRef.current) return;
       setFailed(false);
-      setWorklist({ rows: payload.rows ?? [], total: payload.total ?? 0, page: payload.page ?? 1, pageSize: payload.pageSize ?? 30, pageCount: payload.pageCount ?? 1 });
+      setWorklist({ rows: payload.rows ?? [], total: payload.total ?? 0, page: payload.page ?? 1, pageSize: payload.pageSize ?? 30, pageCount: payload.pageCount ?? 1, generation: payload.generation });
     } catch (error) {
       if (requestId === requestIdRef.current) {
         setFailed(true);
@@ -155,6 +157,7 @@ export function V2MappingWorkbench({ reconcileAvailable }: { reconcileAvailable:
   useEffect(() => { const timer = setTimeout(() => void load(), 250); return () => clearTimeout(timer); }, [load]);
 
   function openChooser(row: V2WorklistRow) {
+    setCandidateGeneration(undefined);
     setSelected(selected?.sourceDrugId === row.sourceDrugId ? null : row);
     standardRequestIdRef.current += 1;
     setStandardFilters(EMPTY_STANDARD_FILTERS); setStandardSearchStatus("idle"); setTmtRows([]); setTtmtRows([]); setDetail(null); setDetailTargetId(null); setDetailStatus("idle");
@@ -175,11 +178,15 @@ export function V2MappingWorkbench({ reconcileAvailable }: { reconcileAvailable:
     setStandardSearchStatus("loading");
     setTmtRows([]); setTtmtRows([]); setDetail(null); setDetailTargetId(null); setDetailStatus("idle");
     try {
-      const response = await fetch(mappingStandardSearchUrl(source, standardFilters));
+      const generation = source === "TMT" ? worklist.generation : undefined;
+      const response = await fetch(mappingStandardSearchUrl(source, standardFilters), {
+        headers: generation ? { [TMT_GENERATION_HEADER]: generation } : {},
+      });
       if (source === "TMT") {
-        const payload = (await response.json()) as { ok?: boolean; rows?: TmtSearchResult[]; message?: string };
+        const payload = (await response.json()) as { ok?: boolean; rows?: TmtSearchResult[]; message?: string; generation?: string };
         if (!response.ok || !payload.ok) throw new Error(payload.message ?? "ค้นหา TMT ไม่สำเร็จ");
         if (requestId !== standardRequestIdRef.current) return;
+        setCandidateGeneration(payload.generation);
         setTmtRows(payload.rows ?? []); setTtmtRows([]);
         setStandardSearchStatus((payload.rows ?? []).length > 0 ? "ready" : "empty");
       } else {
@@ -195,26 +202,32 @@ export function V2MappingWorkbench({ reconcileAvailable }: { reconcileAvailable:
       setStandardSearchStatus("error");
       push("error", error instanceof Error ? error.message : "ค้นหามาตรฐานไม่สำเร็จ");
     }
-  }, [push, selected, standardFilters]);
+  }, [push, selected, standardFilters, worklist.generation]);
   useEffect(() => { const timer = setTimeout(() => void searchStandards(), 300); return () => clearTimeout(timer); }, [searchStandards]);
   function clearStandardFilters() {
     standardRequestIdRef.current += 1;
     setStandardFilters(EMPTY_STANDARD_FILTERS); setStandardSearchStatus("idle"); setTmtRows([]); setTtmtRows([]); setDetail(null); setDetailTargetId(null); setDetailStatus("idle");
   }
   async function openRelatedTpu(tmtId: string) {
+    const requestId = standardRequestIdRef.current;
     setBusy(`detail:${tmtId}`); setDetailTargetId(tmtId); setDetailStatus("loading"); setDetail(null);
     try {
-      const response = await fetch(`/api/v1/tmt-v2/concepts/${encodeURIComponent(tmtId)}?depth=1&maxNodes=50`);
+      const response = await fetch(`/api/v1/tmt-v2/concepts/${encodeURIComponent(tmtId)}?depth=1&maxNodes=50`, {
+        headers: candidateGeneration ? { [TMT_GENERATION_HEADER]: candidateGeneration } : {},
+      });
       const payload = (await response.json()) as { ok?: boolean; detail?: TmtConceptDetail; message?: string };
       if (!response.ok || !payload.ok || !payload.detail) throw new Error(payload.message ?? "โหลด TPU ที่เกี่ยวข้องไม่สำเร็จ");
+      if (requestId !== standardRequestIdRef.current) return;
       setDetail(payload.detail); setDetailStatus(payload.detail.relatedTpu.length > 0 ? "ready" : "empty");
-    } catch (error) { setDetailStatus("error"); push("error", error instanceof Error ? error.message : "โหลด TPU ที่เกี่ยวข้องไม่สำเร็จ"); }
+    } catch (error) { if (requestId !== standardRequestIdRef.current) return; setDetailStatus("error"); push("error", error instanceof Error ? error.message : "โหลด TPU ที่เกี่ยวข้องไม่สำเร็จ"); }
     finally { setBusy(null); }
   }
   async function save(row: V2WorklistRow, source: "TMT" | "TTMT", code: string, level: string, confirmReview = false) {
     setBusy(row.sourceDrugId);
     try {
-      const response = await fetch("/api/v1/mappings/v2", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sourceDrugId: row.sourceDrugId, standardSource: source, standardCode: code, standardLevel: level, confirmReview }) });
+      const generation = source === "TMT" ? confirmReview ? worklist.generation : candidateGeneration : undefined;
+      const headers = { "Content-Type": "application/json", ...(generation ? { [TMT_GENERATION_HEADER]: generation } : {}) };
+      const response = await fetch("/api/v1/mappings/v2", { method: "POST", headers, body: JSON.stringify({ sourceDrugId: row.sourceDrugId, standardSource: source, standardCode: code, standardLevel: level, confirmReview }) });
       const payload = (await response.json()) as { ok?: boolean; message?: string; updateFlag?: string; reviewNoop?: boolean };
       if (!response.ok || !payload.ok) throw new Error(payload.message ?? "บันทึกการจับคู่ไม่สำเร็จ");
       push("ok", confirmReview ? (payload.reviewNoop ? "รายการนี้ได้รับการยืนยันไว้แล้ว" : `ตรวจสอบและยืนยัน ${row.drugcode} แล้ว`) : `บันทึก ${row.drugcode} → ${code} แล้ว (UPDATEFLAG ${payload.updateFlag ?? "—"})`);

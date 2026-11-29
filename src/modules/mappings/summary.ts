@@ -12,7 +12,8 @@ import {
 import { classifyMappingLifecycle, type MappingLifecycleInput } from "./lifecycle";
 import { loadMappedStandardsV2, mappingV2IdentityForDrug, mappingV2IdentityKey } from "./v2-consumer";
 import { tmtV2CatalogEnabled } from "@/modules/tmt/feature";
-import { readTmtConsumerContext, type TmtConsumerContext } from "@/modules/tmt/readiness";
+import { type TmtConsumerContext } from "@/modules/tmt/readiness";
+import { withTmtConsumerRead } from "@/modules/tmt/consumer-read";
 import type { StandardDatasetSelection } from "@/modules/standards/dataset-selection";
 
 export interface MappingLifecycleSummaryInput {
@@ -101,8 +102,9 @@ export async function mappingLifecycleSummaries(
   tmtContext?: TmtConsumerContext,
 ): Promise<Map<string, MappingLifecycleSummary>> {
   if (tmtV2CatalogEnabled()) {
-    const context = tmtContext ?? await readTmtConsumerContext();
-    return mappingLifecycleSummariesV2(facilityId, database, context.release, context.readiness.ready);
+    if (tmtContext) return mappingLifecycleSummariesV2(facilityId, database, tmtContext.release, tmtContext.readiness.ready);
+    return withTmtConsumerRead((context, snapshotDb) =>
+      mappingLifecycleSummariesV2(facilityId, database === db ? snapshotDb : database, context.release, context.readiness.ready));
   }
   const importScope = facilityId
     ? eq(drugCatalogImports.facilityId, facilityId)
@@ -207,7 +209,7 @@ export async function mappingLifecycleSummaries(
               : null,
           inLatestCatalog: Boolean(latest),
           latestCatalogTmtid: latest?.tmtid ?? null,
-          everInCatalog: Boolean(row.everInCatalog),
+          everInCatalog: Number(row.everInCatalog) === 1,
           reviewAcknowledgement:
             row.acknowledgedMappingUpdatedAt && row.acknowledgedCatalogPresent !== null
               ? {
@@ -303,7 +305,7 @@ async function mappingLifecycleSummariesV2(
         standardValid: row.mappingId ? standard?.eligible ?? false : undefined,
         inLatestCatalog: Boolean(latest),
         latestCatalogTmtid: latest?.tmtid ?? null,
-        everInCatalog: Boolean(row.everInCatalog),
+        everInCatalog: Number(row.everInCatalog) === 1,
         reviewAcknowledgement: row.acknowledgedMappingUpdatedAt && row.acknowledgedCatalogPresent !== null ? {
           mappingUpdatedAt: row.acknowledgedMappingUpdatedAt,
           catalogPresent: row.acknowledgedCatalogPresent,

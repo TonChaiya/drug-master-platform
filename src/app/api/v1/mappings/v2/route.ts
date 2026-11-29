@@ -9,6 +9,7 @@ import { MappingV2RuleError, MAPPING_STANDARD_SOURCES, TMT_MAPPING_LEVELS, TTMT_
 import { saveV2Mapping } from "@/modules/mappings/v2-service";
 import { tmtV2MappingEnabled } from "@/modules/tmt/feature";
 import { maintenanceMutationResponse } from "@/modules/maintenance/route-guard";
+import { TMT_GENERATION_HEADER, TMT_GENERATION_PATTERN } from "@/modules/tmt/generation";
 import { requireTmtV2Ready } from "@/modules/tmt/readiness";
 
 export const runtime = "nodejs";
@@ -50,8 +51,15 @@ export async function POST(request: Request) {
   if (parsed.data.standardSource === "TMT") {
     try { await requireTmtV2Ready(); } catch { return apiJson({ ok: false, errorCode: "TMT_V2_NOT_READY", message: "ข้อมูล TMT ยังไม่พร้อมใช้งาน" }, 503); }
   }
+  const expectedGeneration = parsed.data.standardSource === "TMT" ? request.headers.get(TMT_GENERATION_HEADER) : null;
+  if (expectedGeneration !== null && !TMT_GENERATION_PATTERN.test(expectedGeneration)) {
+    return apiJson({ ok: false, errorCode: "INVALID_INPUT", message: "รุ่นชุดข้อมูล TMT ไม่ถูกต้อง" }, 400);
+  }
   try {
-    const result = await saveV2Mapping({ facilityId: context.context.facilityId, userId: context.context.actorUserId, ...parsed.data });
+    const result = await saveV2Mapping({
+      facilityId: context.context.facilityId, userId: context.context.actorUserId, ...parsed.data,
+      ...(expectedGeneration === null ? {} : { expectedGeneration }),
+    });
     return apiJson({ ok: true, ...result });
   } catch (error) {
     if (error instanceof MappingRuleError || error instanceof MappingV2RuleError) return apiJson({ ok: false, errorCode: error.code, message: error.message }, 409);

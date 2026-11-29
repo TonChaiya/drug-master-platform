@@ -7,13 +7,12 @@ import { IconStandards } from "@/components/ui/icons";
 import { PageHeader } from "@/components/ui/page-header";
 import { EmptyState } from "@/components/ui/states";
 import { Table, TableMessage, TableScroll } from "@/components/ui/table";
-import { db, dbPool } from "@/db/client";
 import { ttmtImports } from "@/db/schema";
 import { requireUser } from "@/modules/auth/session";
 import { formatBangkok } from "@/modules/facilities/queries";
 import { readStandardDatasetCounts } from "@/modules/standards/versioned-read";
 import { tmtV2BrowserEnabled } from "@/modules/tmt/feature";
-import { readTmtConsumerContext } from "@/modules/tmt/readiness";
+import { withTmtConsumerRead } from "@/modules/tmt/consumer-read";
 import { TtmtSearch } from "./ttmt-search";
 
 export const dynamic = "force-dynamic";
@@ -25,13 +24,13 @@ export default async function StandardsPage() {
     redirect("/login");
   }
 
-  const pool = dbPool();
-  const context = await readTmtConsumerContext(pool);
-  const { readiness } = context;
-  const [datasetCounts, imports] = await Promise.all([
-    readStandardDatasetCounts(pool, context.release),
-    db.select().from(ttmtImports).where(eq(ttmtImports.status, "succeeded")).orderBy(desc(ttmtImports.completedAt)).limit(10),
-  ]);
+  const { readiness, release, datasetCounts, imports } = await withTmtConsumerRead(async (context, database, executor) => {
+    const [datasetCounts, imports] = await Promise.all([
+      readStandardDatasetCounts(executor, context.release, context.readiness.ready),
+      database.select().from(ttmtImports).where(eq(ttmtImports.status, "succeeded")).orderBy(desc(ttmtImports.completedAt)).limit(10),
+    ]);
+    return { ...context, datasetCounts, imports };
+  });
   const browserReady = tmtV2BrowserEnabled() && readiness.ready;
   const assuranceLabel = readiness.ready
     ? readiness.assurance === "verified" ? "ยืนยันเวอร์ชันแล้ว" : "ตรวจสอบครบแบบ degraded"
@@ -60,7 +59,7 @@ export default async function StandardsPage() {
 
       <section className="space-y-2.5" aria-labelledby="tmt-v2-heading">
         <div><h2 id="tmt-v2-heading" className="type-section-title">ค้นหา TMT</h2><p className="type-help mt-1">แสดงระดับ สี FSN ชื่อการค้า ผู้ผลิต เลขทะเบียน สถานะ และความพร้อมจับคู่จากข้อมูล TMT</p></div>
-        {browserReady ? <TmtBrowser mode="advanced" /> : <Alert tone="danger" title="ข้อมูล TMT ยังไม่พร้อมค้นหา">ตรวจ readiness และการตั้งค่าระบบก่อนใช้งาน ระบบจะไม่สลับไปใช้ชุดข้อมูลอื่นโดยอัตโนมัติ</Alert>}
+        {browserReady ? <TmtBrowser mode="advanced" generation={release?.tmtAssurance ? release.releaseId : undefined} /> : <Alert tone="danger" title="ข้อมูล TMT ยังไม่พร้อมค้นหา">ตรวจ readiness และการตั้งค่าระบบก่อนใช้งาน ระบบจะไม่สลับไปใช้ชุดข้อมูลอื่นโดยอัตโนมัติ</Alert>}
       </section>
 
       <TtmtSearch />

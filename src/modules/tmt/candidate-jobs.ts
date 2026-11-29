@@ -172,7 +172,7 @@ export async function readFailedCandidateDiagnostics(pool: Pool, id: string) {
   });
 }
 
-async function readCandidateSeedProgress(pool: Pool, id: string) {
+async function readCandidateSeedProgress(pool: Pick<Pool, "execute">, id: string) {
   // Seeding advances by destination row count in TMT_TABLES order. Read only the
   // selected candidate and reuse its immutable baseline manifest for totals.
   const counts = TMT_TABLES.map(({ targetTable }) =>
@@ -198,7 +198,7 @@ async function readCandidateSeedProgress(pool: Pool, id: string) {
   return { copied, total, cursor };
 }
 
-export async function readCandidateOperations(pool: Pool) {
+export async function readCandidateOperations(pool: Pick<Pool, "query" | "execute">) {
   const pointer = await readTmtPointer(pool);
   const [rows] = await pool.query<CandidateJob[]>(
     `SELECT j.*,COALESCE(j.lease_until>UTC_TIMESTAMP(3),0) AS lease_live,j.updated_at<UTC_TIMESTAMP(3)-INTERVAL 10 MINUTE AS recovery_due
@@ -210,9 +210,30 @@ export async function readCandidateOperations(pool: Pool) {
   );
   const seeding = rows.find((job) => job.mode === "incremental" && !Number(job.seed_complete) && ["queued", "running"].includes(job.status));
   const seed = seeding ? await readCandidateSeedProgress(pool, seeding.dataset_id).catch(() => null) : null;
-  const layouts = tmtAtomicPublicationEnabled()
+  const atomic = tmtAtomicPublicationEnabled();
+  const root = atomic && pointer.datasetId ? await readMaterializedRoot(pool, pointer.datasetId, pointer.generation) : null;
+  const [active] = atomic && pointer.datasetId ? (await pool.execute<RowDataPacket[]>(
+    "SELECT source_version FROM standard_datasets WHERE id=?", [pointer.datasetId],
+  ))[0] : [];
+  const [lineage] = root?.published ? (await pool.execute<RowDataPacket[]>(`SELECT prior.previous_dataset_id
+    FROM tmt_publications head INNER JOIN tmt_publications prior
+      ON prior.generation=COALESCE(head.restored_generation,head.generation)
+    WHERE head.generation=? AND prior.action IN ('full','delta')`, [pointer.generation]))[0] : [];
+  const [publications] = root?.published ? await pool.query<RowDataPacket[]>(
+    "SELECT generation,dataset_id,root_id,action,published_at FROM tmt_publications ORDER BY generation DESC LIMIT 10",
+  ) : [[]];
+  const layouts = atomic
     ? await Promise.all(rows.map((job) => readCandidateLayout(pool, job.dataset_id))) : [];
-  return { pointer, jobs: rows.map((job, index) => {
+  return {
+    pointer,
+    ...(active ? { sourceVersion: String(active.source_version) } : {}),
+    ...(root ? { materializedRoot: root.id } : {}),
+    ...(root?.published ? { rollbackTarget: lineage ? String(lineage.previous_dataset_id) : null } : {}),
+    ...(root?.published ? { publications: publications.map((row) => ({
+      generation: Number(row.generation), datasetId: String(row.dataset_id), rootId: String(row.root_id),
+      action: String(row.action), publishedAt: (row.published_at as Date).toISOString(),
+    })) } : {}),
+    jobs: rows.map((job, index) => {
     const manifestCount = layouts[index] ? CANONICAL_TMT_TABLES.length : TMT_TABLES.length;
     const plan = candidatePlanSchema.parse(decodeJson(job.plan));
     const nextStep = Number(job.next_step);

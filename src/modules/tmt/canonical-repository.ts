@@ -13,27 +13,15 @@ export type TmtReadSnapshot = {
 };
 
 /** All statements of a canonical TMT read use this connection and its pinned root. */
-export async function withTmtReadSnapshot<T>(
+export async function withTmtReadTransaction<T>(
   pool: Pool,
-  read: (connection: Pick<PoolConnection, "query" | "execute">, snapshot: TmtReadSnapshot) => Promise<T>,
-  expected?: Pick<TmtReadSnapshot, "datasetId" | "generation">,
+  read: (connection: PoolConnection) => Promise<T>,
 ): Promise<T> {
   const connection = await pool.getConnection();
   try {
     await connection.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
     await connection.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
-    const pointer = await readTmtPointer(connection);
-    if (!pointer.datasetId || !pointer.assurance || !pointer.coverageThrough) throw new Error("TMT_POINTER_EVIDENCE_INVALID");
-    if (expected && (expected.datasetId !== pointer.datasetId || expected.generation !== pointer.generation)) {
-      throw new Error("TMT_ACTIVE_DATASET_CHANGED");
-    }
-    const root = await readMaterializedRoot(connection, pointer.datasetId, pointer.generation);
-    const [[dataset]] = await connection.execute<RowDataPacket[]>("SELECT source_version FROM standard_datasets WHERE id=?", [pointer.datasetId]);
-    if (typeof dataset?.source_version !== "string") throw new Error("TMT_POINTER_EVIDENCE_INVALID");
-    const value = await read(connection, {
-      datasetId: pointer.datasetId, rootId: root.id, generation: pointer.generation, assurance: pointer.assurance,
-      sourceVersion: dataset.source_version, coverageThrough: pointer.coverageThrough, storage: root.canonical ? "canonical" : "pre_cutover",
-    });
+    const value = await read(connection);
     await connection.commit();
     return value;
   } catch (error) {
@@ -42,6 +30,27 @@ export async function withTmtReadSnapshot<T>(
   } finally {
     connection.release();
   }
+}
+
+export async function withTmtReadSnapshot<T>(
+  pool: Pool,
+  read: (connection: Pick<PoolConnection, "query" | "execute">, snapshot: TmtReadSnapshot) => Promise<T>,
+  expected?: Pick<TmtReadSnapshot, "datasetId" | "generation">,
+): Promise<T> {
+  return withTmtReadTransaction(pool, async (connection) => {
+    const pointer = await readTmtPointer(connection);
+    if (!pointer.datasetId || !pointer.assurance || !pointer.coverageThrough) throw new Error("TMT_POINTER_EVIDENCE_INVALID");
+    if (expected && (expected.datasetId !== pointer.datasetId || expected.generation !== pointer.generation)) {
+      throw new Error("TMT_ACTIVE_DATASET_CHANGED");
+    }
+    const root = await readMaterializedRoot(connection, pointer.datasetId, pointer.generation);
+    const [[dataset]] = await connection.execute<RowDataPacket[]>("SELECT source_version FROM standard_datasets WHERE id=?", [pointer.datasetId]);
+    if (typeof dataset?.source_version !== "string") throw new Error("TMT_POINTER_EVIDENCE_INVALID");
+    return read(connection, {
+      datasetId: pointer.datasetId, rootId: root.id, generation: pointer.generation, assurance: pointer.assurance,
+      sourceVersion: dataset.source_version, coverageThrough: pointer.coverageThrough, storage: root.canonical ? "canonical" : "pre_cutover",
+    });
+  });
 }
 
 /** For an existing consumer write transaction, acquire the pointer guard before writing. */

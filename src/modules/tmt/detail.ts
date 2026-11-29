@@ -1,9 +1,8 @@
 import type { Pool, RowDataPacket } from "mysql2/promise";
 import { mappingEligibility, masterTmtStatus, type LatestTmtValues, type TmtSearchResult } from "./browser";
 import { loadDirectTmtRelationships, traverseTmtGraph, type TmtDirectRelationships, type TmtGraphResult } from "./graph";
-import { TmtSyncRepository } from "./persistence";
 import { latestRegnoByTmtIds, searchTmt } from "./search";
-import type { StandardDatasetSelection } from "@/modules/standards/dataset-selection";
+import { tmtTemporalTable, type StandardDatasetSelection } from "@/modules/standards/dataset-selection";
 
 export interface TmtRelatedTpu {
   tmtId: string;
@@ -40,14 +39,14 @@ export interface TmtConceptDetail {
   warnings: string[];
 }
 
-async function relatedTpu(pool: Pool, ids: string[], release?: StandardDatasetSelection): Promise<TmtRelatedTpu[]> {
+async function relatedTpu(pool: Pick<Pool, "query">, ids: string[], release?: StandardDatasetSelection): Promise<TmtRelatedTpu[]> {
   if (ids.length === 0) return [];
   const placeholders = ids.map(() => "?").join(",");
   const concepts = release ? "tmt_dataset_concepts" : "tmt_concept";
   const tpu = release ? "tmt_dataset_tpu" : "tmt_tpu";
   const master = release ? "tmt_dataset_mastertmt" : "tmt_mastertmt";
   const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT c.tmtid,c.fsn AS concept_fsn,t.fsn AS endpoint_fsn,t.manufacturer,m.tradename,m.status
+    `SELECT CAST(c.tmtid AS CHAR) AS tmtid,c.fsn AS concept_fsn,t.fsn AS endpoint_fsn,t.manufacturer,m.tradename,m.status
      FROM ${concepts} c
      LEFT JOIN ${tpu} t ON t.tpuid=c.tmtid${release ? " AND t.dataset_id=c.dataset_id" : ""}
      LEFT JOIN ${master} m ON m.tpucode=c.tmtid${release ? " AND m.dataset_id=c.dataset_id" : ""}
@@ -74,7 +73,7 @@ async function relatedTpu(pool: Pool, ids: string[], release?: StandardDatasetSe
 }
 
 export async function getTmtConceptDetail(
-  pool: Pool,
+  pool: Pick<Pool, "query">,
   tmtId: string,
   options: { graphDepth?: number; maxNodes?: number } = {},
   release?: StandardDatasetSelection,
@@ -85,11 +84,8 @@ export async function getTmtConceptDetail(
 
   const direct = await loadDirectTmtRelationships(pool, tmtId, 100, release);
   const graph = await traverseTmtGraph(pool, tmtId, { maxDepth: options.graphDepth, maxNodes: options.maxNodes }, release);
-  const repository = release ? null : new TmtSyncRepository(pool);
   const [nlem, atc, regno] = concept.level === "tpu"
-    ? release
-      ? await Promise.all([latestVersionedTemporal(pool, release, "nlem", tmtId), latestVersionedTemporal(pool, release, "atc", tmtId), latestVersionedTemporal(pool, release, "regno", tmtId)])
-      : await Promise.all([repository!.latestNlem(tmtId), repository!.latestAtc(tmtId), repository!.latestRegno(tmtId)])
+    ? await Promise.all([latestTemporal(pool, release, "nlem", tmtId), latestTemporal(pool, release, "atc", tmtId), latestTemporal(pool, release, "regno", tmtId)])
     : [null, null, null];
   const tpuIds = direct.outbound.filter((item) => item.relatedLevel === "tpu").map((item) => item.relatedId);
   const related = await relatedTpu(pool, tpuIds, release);
@@ -123,12 +119,14 @@ export async function getTmtConceptDetail(
   };
 }
 
-async function latestVersionedTemporal(pool: Pool, release: StandardDatasetSelection, column: "nlem" | "atc" | "regno", tmtId: string): Promise<LatestTmtValues | null> {
-  const table = `tmt_dataset_${column}`;
+async function latestTemporal(pool: Pick<Pool, "query">, release: StandardDatasetSelection | undefined, column: "nlem" | "atc" | "regno", tmtId: string): Promise<LatestTmtValues | null> {
+  const table = tmtTemporalTable(column, release);
+  const scope = release ? "dataset_id=? AND " : "";
+  const params = release ? [release.tmtDatasetId, tmtId] : [tmtId];
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT change_date,${column} AS value FROM ${table}
-     WHERE dataset_id=? AND tpuid=? AND change_date=(SELECT MAX(change_date) FROM ${table} WHERE dataset_id=? AND tpuid=?) ORDER BY ${column}`,
-    [release.tmtDatasetId, tmtId, release.tmtDatasetId, tmtId],
+     WHERE ${scope}tpuid=? AND change_date=(SELECT MAX(change_date) FROM ${table} WHERE ${scope}tpuid=?) ORDER BY ${column}`,
+    [...params, ...params],
   );
   if (rows.length === 0) return null;
   const values = [...new Set(rows.map((row) => String(row.value)))];

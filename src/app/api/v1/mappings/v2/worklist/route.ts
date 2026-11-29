@@ -3,8 +3,7 @@ import { apiJson } from "@/lib/api-response";
 import { withFacilityContext } from "@/lib/authorization/require-context";
 import { mappingWorklistV2 } from "@/modules/mappings/v2-worklist";
 import { tmtV2MappingEnabled } from "@/modules/tmt/feature";
-import { readTmtConsumerContext } from "@/modules/tmt/readiness";
-import type { StandardDatasetSelection } from "@/modules/standards/dataset-selection";
+import { withTmtConsumerRead } from "@/modules/tmt/consumer-read";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,13 +22,11 @@ export async function GET(request: Request) {
   if (!context.ok) return context.response;
   const parsed = schema.safeParse(Object.fromEntries(new URL(request.url).searchParams.entries()));
   if (!parsed.success) return apiJson({ ok: false, errorCode: "INVALID_QUERY", message: "ตัวกรองไม่ถูกต้อง" }, 400);
-  let dataset: StandardDatasetSelection | null | undefined;
-  if (parsed.data.drugType !== "10") {
-    const tmt = await readTmtConsumerContext();
-    dataset = tmt.readiness.ready ? tmt.release : null;
-  }
-  const result = await mappingWorklistV2({
-    facilityId: context.context.facilityId, ...parsed.data, ...(dataset === undefined ? {} : { dataset }),
-  });
-  return apiJson({ ok: true, ...result });
+  return withTmtConsumerRead(async (tmt, database) => {
+    const dataset = parsed.data.drugType === "10" ? undefined : tmt.readiness.ready ? tmt.release : null;
+    const result = await mappingWorklistV2({
+      facilityId: context.context.facilityId, ...parsed.data, ...(dataset === undefined ? {} : { dataset }),
+    }, database);
+    return apiJson({ ok: true, ...result, generation: dataset?.tmtAssurance ? dataset.releaseId : undefined });
+  }, parsed.data.drugType !== "10");
 }

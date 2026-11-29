@@ -256,7 +256,7 @@ async function fetchToken(fetcher: FetchLike, baseUrl: string, credentials: TmtC
 async function callEndpoint(path: string, payload: Record<string, unknown>, fetcher: FetchLike, providedCredentials?: TmtCredentials): Promise<Record<string, unknown>> {
   const credentials = providedCredentials ?? await requireCredentials();
   const baseUrl = secureBaseUrl(credentials.baseUrl);
-  const signal = AbortSignal.timeout(120_000);
+  const signal = AbortSignal.timeout(path === "/image" ? 18_000 : 120_000);
   for (const allowRefresh of [true, false]) {
     const token = await fetchToken(fetcher, baseUrl, credentials, signal);
     // The manual specifies the raw token, not a URL-encoded one.

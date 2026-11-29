@@ -110,6 +110,24 @@ export const tmtDatasetRegno = mysqlTable(
   (table) => [primaryKey({ columns: [table.datasetId, table.tpuid, table.changeDate, table.regno] }), index("idx_tmt_dataset_regno_lookup").on(table.datasetId, table.tpuid, table.changeDate)],
 );
 
+export const tmtDatasetRawNlem = mysqlTable(
+  "tmt_dataset_raw_nlem",
+  { datasetId: datasetId(), tpuid: tmtId("tpuid"), fsn: text("fsn").notNull(), nlem: varchar("nlem", { length: 32 }).notNull(), changeDate: date("change_date", { mode: "string" }).notNull(), sourceVersion: varchar("source_version", { length: 32 }).notNull(), syncedAt: datetime("synced_at", { mode: "date", fsp: 3 }).notNull(), createdAt: datetime("created_at", { mode: "date", fsp: 3 }).notNull().default(now) },
+  (table) => [primaryKey({ columns: [table.datasetId, table.tpuid, table.changeDate, table.nlem] }), index("idx_tmt_dataset_nlem_lookup").on(table.datasetId, table.tpuid, table.changeDate)],
+);
+
+export const tmtDatasetRawAtc = mysqlTable(
+  "tmt_dataset_raw_atc",
+  { datasetId: datasetId(), tpuid: tmtId("tpuid"), fsn: text("fsn").notNull(), atc: varchar("atc", { length: 32 }).notNull(), changeDate: date("change_date", { mode: "string" }).notNull(), sourceVersion: varchar("source_version", { length: 32 }).notNull(), syncedAt: datetime("synced_at", { mode: "date", fsp: 3 }).notNull(), createdAt: datetime("created_at", { mode: "date", fsp: 3 }).notNull().default(now) },
+  (table) => [primaryKey({ columns: [table.datasetId, table.tpuid, table.changeDate, table.atc] }), index("idx_tmt_dataset_atc_lookup").on(table.datasetId, table.tpuid, table.changeDate)],
+);
+
+export const tmtDatasetRawRegno = mysqlTable(
+  "tmt_dataset_raw_regno",
+  { datasetId: datasetId(), tpuid: tmtId("tpuid"), fsn: text("fsn").notNull(), regno: varchar("regno", { length: 160 }).notNull(), normalizedRegno: varchar("normalized_regno", { length: 160 }).notNull(), changeDate: date("change_date", { mode: "string" }).notNull(), sourceVersion: varchar("source_version", { length: 32 }).notNull(), syncedAt: datetime("synced_at", { mode: "date", fsp: 3 }).notNull(), createdAt: datetime("created_at", { mode: "date", fsp: 3 }).notNull().default(now) },
+  (table) => [primaryKey({ columns: [table.datasetId, table.tpuid, table.changeDate, table.regno] }), index("idx_tmt_dataset_regno_lookup").on(table.datasetId, table.tpuid, table.changeDate)],
+);
+
 export const tmtDatasetMastertmt = mysqlTable(
   "tmt_dataset_mastertmt",
   {

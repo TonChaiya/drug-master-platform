@@ -125,6 +125,8 @@ function CandidateControls({ candidate, onChanged }: {
     <section className="space-y-2" aria-label="งานเตรียมชุดข้อมูล TMT">
       <h3 className="text-sm font-semibold">งานเตรียมชุดข้อมูล TMT</h3>
       <p className="type-help">ชุดที่ใช้งาน {candidate.pointer.datasetId ?? "รอรับรองชุดข้อมูลฐาน"}{candidate.pointer.assurance ? ` · ${candidate.pointer.assurance}` : ""}</p>
+      {candidate.materializedRoot ? <p className="type-help break-all">Generation {candidate.pointer.generation} · ชุดฐาน {candidate.materializedRoot}</p> : null}
+      {candidate.sourceVersion ? <p className="type-help">เวอร์ชัน {candidate.sourceVersion} · ครอบคลุมถึง {candidate.pointer.coverageThrough ?? "—"}</p> : null}
       {!enabled ? <Alert tone="info">การสั่งงาน TMT ผ่านเว็บยังไม่เปิดใช้งาน หรือยังไม่ได้รับรองชุดข้อมูลฐาน</Alert> : null}
       {enabled ? (
         <form onSubmit={(event) => void start(event)} className="grid gap-2 sm:grid-cols-2">
@@ -180,7 +182,13 @@ function CandidateControls({ candidate, onChanged }: {
           {job.processing ? <p>กำลังทำ {job.processing.endpoint} · {job.processing.window.begindate} – {job.processing.window.enddate}</p> : null}
         </div>
       ))}
-      {enabled ? candidate.accepted.filter((item) => item.id !== candidate.pointer.datasetId).map((item) => (
+      {candidate.publications?.length ? <details className="border-t border-border pt-2">
+        <summary className="cursor-pointer type-caption">ประวัติเปิดใช้ชุดข้อมูล TMT</summary>
+        {candidate.publications.map((entry) => <p key={entry.generation} className="type-help break-all">
+          Generation {entry.generation} · {entry.action} · {entry.datasetId} · <time dateTime={entry.publishedAt}>{stamp(entry.publishedAt)}</time>
+        </p>)}
+      </details> : null}
+      {enabled ? candidate.accepted.filter((item) => candidate.rollbackTarget === undefined ? item.id !== candidate.pointer.datasetId : item.id === candidate.rollbackTarget).map((item) => (
         <div key={item.id} className="flex flex-wrap items-center gap-2 text-xxs"><span>{item.version} · {item.assurance}</span><Button size="sm" disabled={busy} onClick={() => switchDataset("rollback", item.id)}>ย้อนกลับชุดนี้</Button></div>
       )) : null}
     </section>

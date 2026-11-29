@@ -125,8 +125,8 @@ export async function importDrugCatalog(options: {
 }
 
 /** The comparison snapshot: the most recent import for this facility. */
-export async function latestImport(facilityId: string) {
-  const rows = await db
+export async function latestImport(facilityId: string, database: Pick<typeof db, "select"> = db) {
+  const rows = await database
     .select()
     .from(drugCatalogImports)
     .where(eq(drugCatalogImports.facilityId, facilityId))

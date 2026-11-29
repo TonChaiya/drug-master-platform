@@ -1,9 +1,11 @@
 import { asc, desc, eq, sql } from "drizzle-orm";
+import type { Pool } from "mysql2/promise";
 import { db, dbPool } from "@/db/client";
 import { tmtSyncCheckpoints, tmtSyncRuns, ttmtImports } from "@/db/schema";
 import { readTmtV2Readiness, type TmtV2Readiness } from "./readiness";
-import { independentTmtDatasetsEnabled, tmtCandidateControlsEnabled } from "./feature";
+import { independentTmtDatasetsEnabled, tmtAtomicPublicationEnabled, tmtCandidateControlsEnabled } from "./feature";
 import { readCandidateOperations } from "./candidate-jobs";
+import { withTmtConsumerConnection } from "./consumer-read";
 import { isTmtPointerUnavailable } from "./candidate-pointer";
 
 const HISTORY_LIMIT = 10;
@@ -76,20 +78,21 @@ function toRun(row: typeof tmtSyncRuns.$inferSelect): TmtOperationRun {
   };
 }
 
-export async function readTmtOperations(): Promise<TmtOperationsSnapshot> {
+export async function readTmtOperations(database = db, executor?: Pick<Pool, "query" | "execute">): Promise<TmtOperationsSnapshot> {
+  if (!executor && tmtAtomicPublicationEnabled()) return withTmtConsumerConnection(readTmtOperations);
   const independent = independentTmtDatasetsEnabled();
   const [legacy, candidate, rows] = await Promise.all([
     independent ? undefined : readTmtV2Readiness(),
-    independent ? readCandidateOperations(dbPool()).catch((error: unknown) => {
+    independent ? readCandidateOperations(executor ?? dbPool()).catch((error: unknown) => {
       if (isTmtPointerUnavailable(error)) return undefined;
       throw error;
     }) : undefined,
-    db.select().from(tmtSyncRuns).orderBy(desc(tmtSyncRuns.startedAt), desc(tmtSyncRuns.createdAt)).limit(HISTORY_LIMIT),
+    database.select().from(tmtSyncRuns).orderBy(desc(tmtSyncRuns.startedAt), desc(tmtSyncRuns.createdAt)).limit(HISTORY_LIMIT),
   ]);
   const runs = rows.map(toRun);
   const latestRun = runs[0] ?? null;
   const { checkpoints, progress } = latestRun
-    ? await readTmtCheckpointProgress(latestRun.id)
+    ? await readTmtCheckpointProgress(latestRun.id, database)
     : { checkpoints: [], progress: null };
   const assurance = candidate?.pointer.assurance;
   const readiness: TmtOperationsSnapshot["readiness"] = legacy ?? (assurance
@@ -99,10 +102,10 @@ export async function readTmtOperations(): Promise<TmtOperationsSnapshot> {
   return { readiness, latestRun, runs, checkpoints, progress, candidateOperations };
 }
 
-export async function readTmtCheckpointProgress(runId: string): Promise<Pick<TmtOperationsSnapshot, "checkpoints" | "progress">> {
+export async function readTmtCheckpointProgress(runId: string, database = db): Promise<Pick<TmtOperationsSnapshot, "checkpoints" | "progress">> {
   const checkpoint = tmtSyncCheckpoints;
   // Window expressions see every checkpoint of the run before the display LIMIT.
-  const rows = await db.select({
+  const rows = await database.select({
     endpoint: checkpoint.endpoint, windowBegin: checkpoint.windowBegin, windowEnd: checkpoint.windowEnd,
     status: checkpoint.status, receivedRows: checkpoint.receivedRows, writtenRows: checkpoint.writtenRows,
     attemptCount: checkpoint.attemptCount, errorCode: checkpoint.errorCode,

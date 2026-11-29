@@ -10,11 +10,14 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/modules/auth/session", () => ({ currentUser: mocks.currentUser }));
-vi.mock("@/db/client", () => ({ dbPool: mocks.dbPool }));
+vi.mock("@/db/client", () => ({ dbPool: mocks.dbPool, db: {} }));
 vi.mock("@/modules/tmt/search", () => ({ searchTmt: mocks.search }));
 vi.mock("@/modules/tmt/detail", () => ({ getTmtConceptDetail: mocks.detail }));
 vi.mock("@/modules/tmt/readiness", () => ({
-  requireTmtV2Ready: mocks.requireReady,
+  readTmtConsumerContext: async () => {
+    try { return { release: await mocks.requireReady(), readiness: { ready: true, assurance: "verified" } }; }
+    catch { return { readiness: { ready: false, assurance: null } }; }
+  },
   TmtV2NotReadyError: class TmtV2NotReadyError extends Error {},
 }));
 
@@ -128,4 +131,22 @@ test("concept route returns bounded detail and a generic not-found response", as
 
   const missing = await detail(new Request("https://example.test/api/v1/tmt-v2/concepts/99999999"), { params: Promise.resolve({ id: "99999999" }) });
   assert.equal(missing.status, 404);
+});
+
+test("search and detail reject a stale generation before reading content", async () => {
+  const release = { releaseId: "tmt:5:00000000-0000-4000-8000-000000000001", tmtDatasetId: "root", tmtAssurance: "verified" };
+  const stale = { headers: { "x-tmt-generation": "tmt:4:00000000-0000-4000-8000-000000000001" } };
+  mocks.requireReady.mockResolvedValue(release);
+  const found = await search(new Request("https://example.test/api/v1/tmt-v2/search?q=764169", stale));
+  const opened = await detail(new Request("https://example.test/api/v1/tmt-v2/concepts/764169", stale), { params: Promise.resolve({ id: "764169" }) });
+  assert.equal(found.status, 409);
+  assert.equal(opened.status, 409);
+  assert.equal((await found.json()).errorCode, "STANDARD_DATASET_CHANGED");
+  assert.equal(mocks.search.mock.calls.length, 0);
+  assert.equal(mocks.detail.mock.calls.length, 0);
+  const latest = await search(new Request("https://example.test/api/v1/tmt-v2/search?q=764169", {
+    headers: { "x-tmt-generation": release.releaseId },
+  }));
+  assert.equal((await latest.json()).generation, release.releaseId);
+  assert.equal(mocks.search.mock.calls[0][2].tmtDatasetId, "root");
 });

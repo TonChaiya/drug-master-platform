@@ -36,13 +36,14 @@ export function tmtCandidateSeal(job: {
   ])).digest("hex");
 }
 
-export async function readMaterializedRoot(executor: Executor, datasetId: string, generation: number) {
-  const [[row]] = await executor.execute<RowDataPacket[]>(
+export async function readMaterializedRoot(executor: Pick<PoolConnection, "query">, datasetId: string, generation: number) {
+  const [[row]] = await executor.query<RowDataPacket[]>(
     `SELECT p.dataset_id,p.root_id,l.storage_kind FROM tmt_publications p
      LEFT JOIN tmt_candidate_layouts l ON l.dataset_id=p.root_id WHERE p.generation=?`, [generation],
   );
   if (!row) {
-    if (await readCandidateLayout(executor, datasetId)) throw new Error("TMT_PUBLICATION_LINEAGE_INVALID");
+    const [[layout]] = await executor.query<RowDataPacket[]>("SELECT dataset_id FROM tmt_candidate_layouts WHERE dataset_id=?", [datasetId]);
+    if (layout) throw new Error("TMT_PUBLICATION_LINEAGE_INVALID");
     return { id: datasetId, canonical: false, published: false };
   }
   if (row.dataset_id !== datasetId || typeof row.root_id !== "string") throw new Error("TMT_PUBLICATION_LINEAGE_INVALID");

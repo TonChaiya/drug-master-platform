@@ -19,6 +19,8 @@ import {
 import { isExportCandidate, type ExportCandidateState, type ExportSelection } from "./delta";
 import type { ExportCandidate, ExportRow } from "./rows";
 import type { StandardDatasetSelection } from "@/modules/standards/dataset-selection";
+import { withTmtConsumerRead } from "@/modules/tmt/consumer-read";
+import { tmtAtomicPublicationEnabled } from "@/modules/tmt/feature";
 import { readTmtConsumerContext } from "@/modules/tmt/readiness";
 
 type ExportQueryDb = Pick<typeof db, "select">;
@@ -82,6 +84,10 @@ export async function buildExportCandidatesV2(
   lockRows = false,
   release?: StandardDatasetSelection | null,
 ): Promise<ExportCandidate[]> {
+  if (database === db && release === undefined && !lockRows && tmtAtomicPublicationEnabled()) {
+    return withTmtConsumerRead((tmt, snapshotDb) =>
+      buildExportCandidatesV2(facilityId, selection, snapshotDb, false, tmt.readiness.ready ? tmt.release ?? null : null));
+  }
   const latestCatalog = alias(drugCatalogRows, "latest_export_catalog_v2");
   const catalogHistory = database
     .select({ facilityId: drugCatalogRows.facilityId, hospdrugcode: drugCatalogRows.hospdrugcode })
@@ -155,7 +161,7 @@ export async function buildExportCandidatesV2(
       standardValid: standard?.eligible ?? false,
       inLatestCatalog: Boolean(row.latestCatalogRowId),
       latestCatalogTmtid: row.latestCatalogTmtid,
-      everInCatalog: Boolean(row.everInCatalog),
+      everInCatalog: Number(row.everInCatalog) === 1,
       reviewAcknowledgement: row.acknowledgedMappingUpdatedAt && row.acknowledgedCatalogPresent !== null ? {
         mappingUpdatedAt: row.acknowledgedMappingUpdatedAt,
         catalogPresent: row.acknowledgedCatalogPresent,

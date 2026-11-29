@@ -122,7 +122,7 @@ test("current worklist stays source-aware and does not call legacy mapping/searc
   assert.match(currentPath, /standardSource/);
   assert.match(currentPath, /loadMappedStandardsV2/);
   assert.doesNotMatch(currentPath, /standardProducts|\/api\/v1\/mappings\/save|\/api\/v1\/mappings\/search/);
-  assert.match(service, /const standards = await loadMappedStandardsV2\(identities, db, release\)/);
+  assert.match(service, /const standards = await loadMappedStandardsV2\(identities, database, release\)/);
   for (const projection of ["standardActiveIngredient: standard?.activeIngredient", "standardStrength: standard?.strength", "standardDosageForm: standard?.dosageForm"]) {
     assert.match(service, new RegExp(projection.replace(/[?.]/g, "\\$&")));
   }

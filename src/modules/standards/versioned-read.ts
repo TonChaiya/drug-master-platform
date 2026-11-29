@@ -26,13 +26,14 @@ export interface StandardDatasetCounts {
 export async function readStandardDatasetCounts(
   pool: Pick<Pool, "query">,
   release?: StandardDatasetSelection,
+  tmtAvailable = true,
 ): Promise<StandardDatasetCounts> {
   const [rows] = await pool.query<RowDataPacket[]>(release
     ? `SELECT
         (SELECT COUNT(*) FROM tmt_dataset_mastertmt WHERE dataset_id=?) AS tmt_total,
         ${release.ttmtDatasetId ? "(SELECT COUNT(*) FROM ttmt_dataset_products WHERE dataset_id=?)" : "(SELECT COUNT(*) FROM ttmt_products)"} AS ttmt_total`
     : `SELECT
-        (SELECT COUNT(*) FROM tmt_mastertmt) AS tmt_total,
+        ${tmtAvailable ? "(SELECT COUNT(*) FROM tmt_mastertmt)" : "0"} AS tmt_total,
         (SELECT COUNT(*) FROM ttmt_products) AS ttmt_total`,
   release ? [release.tmtDatasetId, ...(release.ttmtDatasetId ? [release.ttmtDatasetId] : [])] : []);
   return { tmtTotal: Number(rows[0]?.tmt_total ?? 0), ttmtTotal: Number(rows[0]?.ttmt_total ?? 0) };

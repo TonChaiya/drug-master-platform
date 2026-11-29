@@ -4,6 +4,7 @@ import { afterEach, beforeEach, test, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ context: vi.fn(), list: vi.fn(), requireReady: vi.fn() }));
 vi.mock("@/lib/authorization/require-context", () => ({ withFacilityContext: mocks.context }));
 vi.mock("@/modules/mappings/v2-worklist", () => ({ mappingWorklistV2: mocks.list }));
+vi.mock("@/db/client", () => ({ dbPool: () => ({}), db: {} }));
 vi.mock("@/modules/tmt/readiness", () => ({ readTmtConsumerContext: mocks.requireReady }));
 
 import { GET } from "@/app/api/v1/mappings/v2/worklist/route";

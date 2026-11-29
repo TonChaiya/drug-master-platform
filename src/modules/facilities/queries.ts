@@ -10,7 +10,7 @@ import {
 } from "@/db/schema";
 import { agentFacilitySummaries } from "@/modules/agent/queries";
 import { emptyMappingLifecycleSummary, mappingLifecycleSummaries } from "@/modules/mappings/summary";
-import { readTmtConsumerContext } from "@/modules/tmt/readiness";
+import { withTmtConsumerRead } from "@/modules/tmt/consumer-read";
 
 export interface ReadinessItem {
   key: "jhcis" | "catalog" | "standards";
@@ -54,9 +54,11 @@ export async function facilityOverview(facilityId: string): Promise<FacilityOver
    * milliseconds, the trip to TiDB takes tens — hundreds if the function is not
    * in the same region as the database.
    */
-  const standards = readTmtConsumerContext();
+  const standards = withTmtConsumerRead(async (context, database) => ({
+    readiness: context.readiness, summaries: await mappingLifecycleSummaries(facilityId, database, context),
+  }));
   const [mappingSummaries, agentSummaries, lastSync, latestImport, tmtReadiness, latestTtmtImport, ttmtCountRows] = await Promise.all([
-    standards.then((context) => mappingLifecycleSummaries(facilityId, db, context)),
+    standards.then((value) => value.summaries),
     agentFacilitySummaries(facilityId),
     db
       .select({ finishedAt: agentSyncSessions.finishedAt })

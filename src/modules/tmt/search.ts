@@ -2,7 +2,7 @@ import type { Pool, RowDataPacket } from "mysql2/promise";
 import { normalizeRegistrationNumber, normalizeSearchText } from "@/modules/standards/normalize";
 import { mappingEligibility, masterTmtStatus, type TmtRelationshipCounts, type TmtSearchResult } from "./browser";
 import { TMT_LEVEL_PRESENTATION } from "./presentation";
-import type { StandardDatasetSelection } from "@/modules/standards/dataset-selection";
+import { tmtTemporalTable, type StandardDatasetSelection } from "@/modules/standards/dataset-selection";
 
 export interface TmtSearchFilters {
   query?: string;
@@ -80,15 +80,15 @@ export function collapseLatestRegnoRows(rows: LatestRegnoRow[], ids: string[]): 
   return result;
 }
 
-export async function latestRegnoByTmtIds(pool: Pool, ids: string[], release?: StandardDatasetSelection): Promise<Map<string, LatestRegnoProjection>> {
+export async function latestRegnoByTmtIds(pool: Pick<Pool, "query">, ids: string[], release?: StandardDatasetSelection): Promise<Map<string, LatestRegnoProjection>> {
   if (ids.length === 0) return new Map();
   const placeholders = ids.map(() => "?").join(",");
-  const table = release ? "tmt_dataset_regno" : "tmt_regno";
+  const table = tmtTemporalTable("regno", release);
   const datasetWhere = release ? "dataset_id=? AND " : "";
   const datasetJoin = release ? " AND latest.dataset_id=r.dataset_id" : "";
   const params = release ? [release.tmtDatasetId, ...ids, release.tmtDatasetId, ...ids] : [...ids, ...ids];
   const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT r.tpuid AS tmt_id,r.regno,r.change_date
+    `SELECT CAST(r.tpuid AS CHAR) AS tmt_id,r.regno,r.change_date
      FROM ${table} r
      INNER JOIN (
        SELECT ${release ? "dataset_id," : ""}tpuid,MAX(change_date) AS latest_date FROM ${table}
@@ -104,7 +104,7 @@ export async function latestRegnoByTmtIds(pool: Pool, ids: string[], release?: S
   })), ids);
 }
 
-async function relationshipCounts(pool: Pool, ids: string[], release?: StandardDatasetSelection): Promise<Map<string, TmtRelationshipCounts>> {
+async function relationshipCounts(pool: Pick<Pool, "query">, ids: string[], release?: StandardDatasetSelection): Promise<Map<string, TmtRelationshipCounts>> {
   const result = new Map(ids.map((id) => [id, emptyRelationships()]));
   if (ids.length === 0) return result;
   const placeholders = ids.map(() => "?").join(",");
@@ -112,11 +112,11 @@ async function relationshipCounts(pool: Pool, ids: string[], release?: StandardD
   const dataset = release ? "dataset_id=? AND " : "";
   const params = release ? [release.tmtDatasetId, ...ids] : ids;
   const [outbound] = await pool.query<RowDataPacket[]>(
-    `SELECT concept1 AS id,level_name2 AS level_name,COUNT(*) AS total FROM ${table}
+    `SELECT CAST(concept1 AS CHAR) AS id,level_name2 AS level_name,COUNT(*) AS total FROM ${table}
      WHERE ${dataset}concept1 IN (${placeholders}) GROUP BY concept1,level_name2`, params,
   );
   const [inbound] = await pool.query<RowDataPacket[]>(
-    `SELECT concept2 AS id,level_name1 AS level_name,COUNT(*) AS total FROM ${table}
+    `SELECT CAST(concept2 AS CHAR) AS id,level_name1 AS level_name,COUNT(*) AS total FROM ${table}
      WHERE ${dataset}concept2 IN (${placeholders}) GROUP BY concept2,level_name1`, params,
   );
   for (const row of outbound) {
@@ -136,11 +136,11 @@ async function relationshipCounts(pool: Pool, ids: string[], release?: StandardD
   return result;
 }
 
-export async function searchTmt(pool: Pool, filters: TmtSearchFilters, release?: StandardDatasetSelection): Promise<TmtSearchResult[]> {
+export async function searchTmt(pool: Pick<Pool, "query">, filters: TmtSearchFilters, release?: StandardDatasetSelection): Promise<TmtSearchResult[]> {
   const prefix = release ? "tmt_dataset_" : "tmt_";
   const tables = {
     concept: release ? "tmt_dataset_concepts" : "tmt_concept",
-    master: `${prefix}mastertmt`, regno: `${prefix}regno`, atc: `${prefix}atc`, nlem: `${prefix}nlem`,
+    master: `${prefix}mastertmt`, regno: tmtTemporalTable("regno", release), atc: tmtTemporalTable("atc", release), nlem: tmtTemporalTable("nlem", release),
     subs: `${prefix}subs`, vtm: `${prefix}vtm`, gp: `${prefix}gp`, gpu: `${prefix}gpu`, gpp: `${prefix}gpp`, tp: `${prefix}tp`, tpu: `${prefix}tpu`, tpp: `${prefix}tpp`,
   };
   const limit = Math.min(Math.max(filters.limit ?? 30, 1), 100);
@@ -214,12 +214,12 @@ export async function searchTmt(pool: Pool, filters: TmtSearchFilters, release?:
   }
   const atc = filters.atc?.trim().toUpperCase();
   if (atc) {
-    conditions.push(`c.tmtid IN (SELECT tpuid FROM ${tables.atc} WHERE ${release ? "dataset_id=c.dataset_id AND " : ""}atc LIKE ?)`);
+    conditions.push(`c.tmtid IN (SELECT tpuid FROM ${tables.atc} WHERE ${release ? "dataset_id=c.dataset_id AND " : ""}atc${release?.tmtStorage === "canonical" ? " COLLATE utf8mb4_unicode_ci" : ""} LIKE ?)`);
     parameters.push(`${escapeLike(atc)}%`);
   }
   const nlem = filters.nlem?.trim().toUpperCase();
   if (nlem) {
-    conditions.push(`c.tmtid IN (SELECT tpuid FROM ${tables.nlem} WHERE ${release ? "dataset_id=c.dataset_id AND " : ""}nlem LIKE ?)`);
+    conditions.push(`c.tmtid IN (SELECT tpuid FROM ${tables.nlem} WHERE ${release ? "dataset_id=c.dataset_id AND " : ""}nlem${release?.tmtStorage === "canonical" ? " COLLATE utf8mb4_unicode_ci" : ""} LIKE ?)`);
     parameters.push(`${escapeLike(nlem)}%`);
   }
 
@@ -233,7 +233,7 @@ export async function searchTmt(pool: Pool, filters: TmtSearchFilters, release?:
   const ranking = exactCode ? "CASE WHEN c.tmtid=? THEN 0 ELSE 1 END," : "";
   const values = exactCode ? [...parameters, exactCode, limit] : [...parameters, limit];
   const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT c.tmtid,c.level_name,c.fsn AS concept_fsn,c.source_version,
+    `SELECT CAST(c.tmtid AS CHAR) AS tmtid,c.level_name,c.fsn AS concept_fsn,c.source_version,
       COALESCE(s.fsn,v.fsn,gp.fsn,gpu.fsn,gpp.fsn,tp.fsn,tpu.fsn,tpp.fsn) AS endpoint_fsn,
       COALESCE(tp.manufacturer,tpu.manufacturer,tpp.manufacturer,m.manufacturer) AS manufacturer,
       m.status AS master_status,m.activeingredient,m.strength,m.dosageform,m.contvalue,m.contunit,m.dispunit,m.tradename
