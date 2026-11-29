@@ -4,6 +4,19 @@ import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 export type TmtAssurance = "verified" | "validated_unverified";
 export type TmtPointer = { datasetId: string | null; generation: number; assurance: TmtAssurance | null; coverageThrough: string | null };
 
+export function isInitialTmtPointer(pointer: TmtPointer): boolean {
+  return pointer.datasetId === null && pointer.generation === 0;
+}
+
+export function candidateMatchesTmtPointer(pointer: TmtPointer, job: {
+  dataset_id: string; base_dataset_id: string; base_generation: number; mode: string;
+}): boolean {
+  if (Number(job.base_generation) !== pointer.generation) return false;
+  // Generation zero uses the candidate's own ID to satisfy the existing FK.
+  if (isInitialTmtPointer(pointer)) return job.mode === "full" && job.base_dataset_id === job.dataset_id;
+  return pointer.datasetId === job.base_dataset_id;
+}
+
 export function isTmtPointerUnavailable(error: unknown): boolean {
   return error instanceof Error && (error.message === "TMT_POINTER_MISSING" || error.message === "TMT_POINTER_EVIDENCE_INVALID" || error.message === "TMT_PUBLICATION_LINEAGE_INVALID");
 }

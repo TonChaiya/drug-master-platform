@@ -1,4 +1,17 @@
+import { createHash } from "node:crypto";
+
 type EnvLike = Record<string, string | undefined>;
+
+export function tmtPreparationTarget(env: EnvLike = process.env): boolean {
+  const tenant = env.DB_USERNAME?.split(".")[0];
+  return env.TMT_PREPARATION_BOOTSTRAP_ENABLED === "1"
+    && env.VERCEL_ENV === "production"
+    && env.VERCEL_PROJECT_ID === "prj_j8090iSiEa1QiDViPqJOMlEX7WrU"
+    && env.DB_HOST === "gateway01.ap-southeast-1.prod.aws.tidbcloud.com"
+    && env.DB_PORT === "4000" && env.DB_DATABASE === "drug_master_platform" && env.DB_SSL === "true"
+    && !!tenant && createHash("sha256").update(tenant).digest("hex")
+      === "a3b398df97e026f21e8a39877a4f68150c35b4f95757407c200ce464e8671c44";
+}
 
 export function tmtV2BrowserEnabled(env: EnvLike = process.env): boolean {
   return env.TMT_V2_BROWSER_ENABLED === "1";
@@ -28,15 +41,16 @@ export function independentTmtDatasetsEnabled(env: EnvLike = process.env): boole
   return env.TMT_INDEPENDENT_DATASET_ENABLED === "1";
 }
 
-/** Stage 03 is rehearsal-only until the generation-pinned consumers are integrated. */
 export function tmtAtomicPublicationEnabled(env: EnvLike = process.env): boolean {
   return env.TMT_ATOMIC_PUBLICATION_ENABLED === "1" && independentTmtDatasetsEnabled(env)
-    && !activeStandardReleaseEnabled(env) && env.VERCEL_ENV !== "production";
+    && !activeStandardReleaseEnabled(env) && (env.TMT_PREPARATION_BOOTSTRAP_ENABLED === "1"
+      ? tmtPreparationTarget(env) : env.VERCEL_ENV !== "production");
 }
 
 export function tmtCandidateControlsEnabled(env: EnvLike = process.env): boolean {
   return env.TMT_CANDIDATE_OPERATIONS_ENABLED === "1"
     && env.VERCEL_ENV === "production"
+    && (env.TMT_PREPARATION_BOOTSTRAP_ENABLED !== "1" || tmtAtomicPublicationEnabled(env))
     && independentTmtDatasetsEnabled(env)
     && !activeStandardReleaseEnabled(env)
     && tmtV2BrowserEnabled(env) && tmtV2MappingEnabled(env) && tmtV2CatalogEnabled(env) && tmtV2ExportEnabled(env);

@@ -3,7 +3,7 @@ import type { RowDataPacket } from "mysql2/promise";
 import { dbPool } from "@/db/client";
 import { classifyGuardedTarget, type GuardedTargetIdentity } from "@/modules/phase7/target-classification";
 import { resolveTmtCredentialsFromPool } from "@/modules/standards/tmt-credentials";
-import { tmtCandidateControlsEnabled } from "./feature";
+import { tmtCandidateControlsEnabled, tmtPreparationTarget } from "./feature";
 import { createCredentialTmtSyncSource } from "./sync";
 
 const queue = new QueueClient({ region: "sin1" });
@@ -23,8 +23,11 @@ export async function candidateRuntime() {
   };
   classifyGuardedTarget(target);
   const pool = dbPool();
-  const [rows] = await pool.query<RowDataPacket[]>("SELECT DATABASE() AS db,VERSION() AS version");
+  const [rows] = await pool.query<RowDataPacket[]>("SELECT DATABASE() AS db,VERSION() AS version,CURRENT_USER() AS account");
   classifyGuardedTarget({ ...target, database: String(rows[0]?.db ?? ""), serverVersion: String(rows[0]?.version ?? "") });
+  if (tmtPreparationTarget() && String(rows[0]?.account ?? "").split("@")[0] !== process.env.DB_USERNAME) {
+    throw new Error("TMT_PREPARATION_ACCOUNT_MISMATCH");
+  }
   const credentials = await resolveTmtCredentialsFromPool(pool);
   if (!credentials) throw new Error("TMT_CREDENTIALS_REQUIRED");
   return { pool, source: createCredentialTmtSyncSource(credentials) };

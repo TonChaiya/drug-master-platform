@@ -4,13 +4,13 @@ import { CANONICAL_TMT_TABLES, TMT_TABLES } from "@/modules/standards/tmt-datase
 import { RemoteResponseError, TmtApiError, TmtResponseError } from "@/modules/standards/tmt-client";
 import { buildCandidatePlan, candidatePlanSchema, isPinnedTmtVersion, type CandidateRequest } from "./candidate-plan";
 import { auditCandidate, checkCandidateInvariants, lockTmtWriter, readCandidateInvariantReport, requireCandidateAdmin, tmtTransaction } from "./candidate-lifecycle";
-import { readTmtPointer } from "./candidate-pointer";
+import { candidateMatchesTmtPointer, isInitialTmtPointer, readTmtPointer } from "./candidate-pointer";
 import { TmtSyncRepository, type TmtDataWarning } from "./persistence";
 import { isTransientTmtError } from "./retry";
 import type { TmtSyncSource } from "./sync";
 
 import { assertTmtRetention, canonicalTmtManifest, effectiveCandidateReader, readCandidateLayout, readMaterializedRoot, tmtCandidateSeal } from "./atomic-dataset";
-import { tmtAtomicPublicationEnabled } from "./feature";
+import { tmtAtomicPublicationEnabled, tmtPreparationTarget } from "./feature";
 
 const MAX_STEP_ATTEMPTS = 4;
 const LEASE_SECONDS = 270;
@@ -47,8 +47,16 @@ export async function acceptTmtCandidate(pool: Pool, request: CandidateRequest &
   return tmtTransaction(pool, async (tx) => {
     await lockTmtWriter(tx);
     const pointer = await readTmtPointer(tx, true);
-    if (!pointer.datasetId || !pointer.coverageThrough) throw new Error("TMT_BASELINE_BOOTSTRAP_REQUIRED");
     await requireCandidateAdmin(tx, request.actor);
+    const atomic = tmtAtomicPublicationEnabled();
+    const initial = atomic && tmtPreparationTarget() && request.mode === "full" && isInitialTmtPointer(pointer);
+    if (!initial && (!pointer.datasetId || !pointer.coverageThrough)) throw new Error("TMT_BASELINE_BOOTSTRAP_REQUIRED");
+    if (initial) {
+      const [[history]] = await tx.query<RowDataPacket[]>(`SELECT EXISTS(SELECT 1 FROM tmt_candidate_acceptances)
+        OR EXISTS(SELECT 1 FROM tmt_publications) OR EXISTS(SELECT 1 FROM tmt_sync_runs)
+        OR EXISTS(SELECT 1 FROM tmt_concept) OR EXISTS(SELECT 1 FROM tmt_mastertmt) AS present`);
+      if (!history || Number(history.present) !== 0) throw new Error("TMT_BASELINE_BOOTSTRAP_REQUIRED");
+    }
     const [prior] = await tx.execute<RowDataPacket[]>("SELECT requested_by FROM tmt_candidate_jobs WHERE dataset_id=?", [request.id]);
     if (prior.length) {
       if (prior[0].requested_by !== request.actor) throw new Error("TMT_JOB_ID_CONFLICT");
@@ -56,9 +64,8 @@ export async function acceptTmtCandidate(pool: Pool, request: CandidateRequest &
     }
     const [conflicting] = await tx.query<RowDataPacket[]>("SELECT dataset_id FROM tmt_candidate_jobs WHERE status IN ('queued','running') LIMIT 1 FOR UPDATE");
     if (conflicting.length) throw new Error("TMT_JOB_ALREADY_ACTIVE");
-    const plan = buildCandidatePlan(request, now, pointer.coverageThrough);
-    const atomic = tmtAtomicPublicationEnabled();
-    const root = atomic ? await readMaterializedRoot(tx, pointer.datasetId, pointer.generation) : null;
+    const plan = buildCandidatePlan(request, now, pointer.coverageThrough ?? undefined);
+    const root = atomic && pointer.datasetId ? await readMaterializedRoot(tx, pointer.datasetId, pointer.generation) : null;
     if (root && request.mode === "incremental" && !root.canonical) throw new Error("TMT_CANONICAL_FULL_REQUIRED");
     if (atomic) await assertTmtRetention(tx);
     await tx.execute("INSERT INTO standard_datasets (id,source,state,source_version) VALUES (?,'TMT','writing',?)", [request.id, version]);
@@ -67,7 +74,7 @@ export async function acceptTmtCandidate(pool: Pool, request: CandidateRequest &
     await tx.execute(
       `INSERT INTO tmt_candidate_jobs (dataset_id,base_dataset_id,base_generation,requested_by,mode,status,version,plan,checkpoint_results,seed_complete)
        VALUES (?,?,?,?,?,'queued',?,?,JSON_ARRAY(),?)`,
-      [request.id, pointer.datasetId, pointer.generation, request.actor, request.mode, version, JSON.stringify(plan), Number(atomic || request.mode === "full")],
+      [request.id, pointer.datasetId ?? request.id, pointer.generation, request.actor, request.mode, version, JSON.stringify(plan), Number(atomic || request.mode === "full")],
     );
     await auditCandidate(tx, request.actor, request.id, "tmt.candidate_queued", { mode: request.mode, version, checkpointCount: plan.length, baseId: pointer.datasetId });
     // Acknowledged dispatch before commit. A delivery that races this transaction retries the missing job.
@@ -84,7 +91,7 @@ export async function resumeTmtCandidate(pool: Pool, id: string, actor: string, 
     const job = await lockedJob(tx, id);
     await requireCandidateAdmin(tx, actor);
     if (!canResumeCandidate(job) || job.mode !== "full" && job.mode !== "incremental"
-      || job.version !== version || !isPinnedTmtVersion(version) || pointer.datasetId !== job.base_dataset_id || pointer.generation !== Number(job.base_generation)
+      || job.version !== version || !isPinnedTmtVersion(version) || !candidateMatchesTmtPointer(pointer, job)
     ) throw new Error("TMT_JOB_NOT_RESUMABLE");
     const [conflicting] = await tx.execute<RowDataPacket[]>("SELECT dataset_id FROM tmt_candidate_jobs WHERE status IN ('queued','running') AND dataset_id<>? LIMIT 1 FOR UPDATE", [id]);
     if (conflicting.length) throw new Error("TMT_JOB_ALREADY_ACTIVE");
@@ -132,7 +139,7 @@ export async function revalidateTmtCandidate(pool: Pool, id: string, actor: stri
     const plan = candidatePlanSchema.parse(decodeJson(job.plan));
     const tables = tmtAtomicPublicationEnabled() && await readCandidateLayout(tx, id) ? CANONICAL_TMT_TABLES : TMT_TABLES;
     if (!canRevalidate(job, plan.length, tables.length) || !isPinnedTmtVersion(version) || version !== job.version
-      || pointer.datasetId !== job.base_dataset_id || pointer.generation !== Number(job.base_generation)) {
+      || !candidateMatchesTmtPointer(pointer, job)) {
       throw new Error("TMT_JOB_NOT_REVALIDATABLE");
     }
     const end = plan.at(-1)!.window.enddate;
@@ -157,7 +164,7 @@ export async function revalidateTmtCandidate(pool: Pool, id: string, actor: stri
 
 export async function readFailedCandidateDiagnostics(pool: Pool, id: string) {
   const [rows] = await pool.execute<CandidateJob[]>(
-    "SELECT mode,base_dataset_id,base_generation FROM tmt_candidate_jobs WHERE dataset_id=? AND status='failed' AND error_code='TMT_CANDIDATE_INVARIANTS_FAILED'", [id],
+    "SELECT dataset_id,mode,base_dataset_id,base_generation FROM tmt_candidate_jobs WHERE dataset_id=? AND status='failed' AND error_code='TMT_CANDIDATE_INVARIANTS_FAILED'", [id],
   );
   const job = rows[0];
   if (!job) return null;
@@ -167,7 +174,7 @@ export async function readFailedCandidateDiagnostics(pool: Pool, id: string) {
   const root = layout.baseRootId;
   return tmtTransaction(pool, async (tx) => {
     const pointer = await readTmtPointer(tx, true);
-    if (pointer.datasetId !== job.base_dataset_id || pointer.generation !== Number(job.base_generation)) return null;
+    if (!candidateMatchesTmtPointer(pointer, job)) return null;
     return readCandidateInvariantReport(effectiveCandidateReader(tx, id, root), id, root);
   });
 }
@@ -218,14 +225,14 @@ export async function readCandidateOperations(pool: Pick<Pool, "query" | "execut
   const [lineage] = root?.published ? (await pool.execute<RowDataPacket[]>(`SELECT prior.previous_dataset_id
     FROM tmt_publications head INNER JOIN tmt_publications prior
       ON prior.generation=COALESCE(head.restored_generation,head.generation)
-    WHERE head.generation=? AND prior.action IN ('full','delta')`, [pointer.generation]))[0] : [];
+    WHERE head.generation=? AND prior.previous_generation>0 AND prior.action IN ('full','delta')`, [pointer.generation]))[0] : [];
   const [publications] = root?.published ? await pool.query<RowDataPacket[]>(
     "SELECT generation,dataset_id,root_id,action,published_at FROM tmt_publications ORDER BY generation DESC LIMIT 10",
   ) : [[]];
   const layouts = atomic
     ? await Promise.all(rows.map((job) => readCandidateLayout(pool, job.dataset_id))) : [];
   return {
-    pointer,
+    pointer, initialFull: atomic && tmtPreparationTarget() && isInitialTmtPointer(pointer),
     ...(active ? { sourceVersion: String(active.source_version) } : {}),
     ...(root ? { materializedRoot: root.id } : {}),
     ...(root?.published ? { rollbackTarget: lineage ? String(lineage.previous_dataset_id) : null } : {}),
@@ -241,7 +248,7 @@ export async function readCandidateOperations(pool: Pick<Pool, "query" | "execut
     const leaseLive = Number(job.lease_live) === 1;
     const stage: "seed" | "checkpoints" | "manifest" | "validation" = !Number(job.seed_complete) ? "seed" : nextStep < plan.length ? "checkpoints"
       : nextStep < plan.length + manifestCount ? "manifest" : "validation";
-    const baseMatches = Number(job.base_generation) === pointer.generation && job.base_dataset_id === pointer.datasetId;
+    const baseMatches = candidateMatchesTmtPointer(pointer, job);
     const results = decodeJson(job.checkpoint_results);
     const checkpointWarnings = plan.flatMap((checkpoint, index) => {
       const result = Array.isArray(results) ? results[index] : null;
@@ -278,7 +285,7 @@ export async function processTmtCandidateDelivery(pool: Pool, id: string, source
     const job = await lockedJob(tx, id);
     if (job.status !== "queued" && job.status !== "running") return null;
     if (Number(job.lease_live) === 1) throw new Error("TMT_WORKER_ALREADY_LEASED");
-    if (pointer.datasetId !== job.base_dataset_id || pointer.generation !== Number(job.base_generation)) {
+    if (!candidateMatchesTmtPointer(pointer, job)) {
       await failJob(tx, job, "TMT_ACTIVE_DATASET_CHANGED", "stale");
       return null;
     }
@@ -298,7 +305,7 @@ export async function processTmtCandidateDelivery(pool: Pool, id: string, source
     const pointer = await readTmtPointer(tx, true);
     const job = await lockedJob(tx, id);
     if (job.status !== "running" || Number(job.fence) !== claim.fence || Number(job.lease_live) !== 1) throw new Error("TMT_WORKER_FENCE_EXPIRED");
-    if (pointer.datasetId !== job.base_dataset_id || pointer.generation !== Number(job.base_generation)) throw new Error("TMT_ACTIVE_DATASET_CHANGED");
+    if (!candidateMatchesTmtPointer(pointer, job)) throw new Error("TMT_ACTIVE_DATASET_CHANGED");
     const outcome = await work(tx);
     const [committed] = await tx.execute<ResultSetHeader>(
       "UPDATE tmt_candidate_jobs SET lease_until=NULL WHERE dataset_id=? AND fence=? AND lease_until>UTC_TIMESTAMP(3)", [id, claim.fence],

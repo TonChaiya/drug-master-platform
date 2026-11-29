@@ -2,6 +2,7 @@ import { drizzle, type MySql2Database } from "drizzle-orm/mysql2";
 import mysql, { type Pool } from "mysql2/promise";
 import { z } from "zod";
 import * as schema from "@/db/schema";
+import { tmtPreparationTarget } from "@/modules/tmt/feature";
 
 const envSchema = z.object({
   host: z.string().trim().min(1),
@@ -18,6 +19,10 @@ declare global {
 }
 
 function createPool(): Pool {
+  const preparation = tmtPreparationTarget();
+  if (process.env.TMT_PREPARATION_BOOTSTRAP_ENABLED === "1" && !preparation) {
+    throw new Error("TMT_PREPARATION_TARGET_MISMATCH");
+  }
   const env = envSchema.parse({
     host: process.env.DB_HOST,
     port: process.env.DB_PORT,
@@ -36,7 +41,7 @@ function createPool(): Pool {
     idleTimeout: 30_000,
     enableKeepAlive: true,
     timezone: "Z",
-    ssl: { rejectUnauthorized: true, minVersion: "TLSv1.2" },
+    ssl: { rejectUnauthorized: true, minVersion: "TLSv1.2", verifyIdentity: preparation },
   });
 }
 

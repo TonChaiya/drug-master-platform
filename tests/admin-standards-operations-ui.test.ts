@@ -8,6 +8,21 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh() {} }) }));
 import { TmtOperationsPanel } from "@/app/(dashboard)/admin/tmt-operations-panel";
 import { TtmtImportPanel } from "@/app/(dashboard)/admin/ttmt-import-panel";
 
+test("empty preparation shows only the first Full action and honors the execution hold", () => {
+  for (const controlsEnabled of [false, true]) {
+    const html = renderToStaticMarkup(createElement(TmtOperationsPanel, { initial: {
+      readiness: { ready: false, assurance: null, reason: "POINTER_UNAVAILABLE", run: null },
+      latestRun: null, runs: [], checkpoints: [], progress: null,
+      candidateOperations: { initialFull: true, controlsEnabled,
+        pointer: { datasetId: null, generation: 0, coverageThrough: null, assurance: null }, accepted: [], jobs: [] },
+    } }));
+    const button = html.match(/<button[^>]*>เริ่ม Full Sync ครั้งแรก<\/button>/)?.[0];
+    assert.ok(button);
+    assert.equal(button.includes('disabled=""'), !controlsEnabled);
+    assert.doesNotMatch(html, /<option value="incremental"/);
+  }
+});
+
 test("Admin TMT panel reports CLI-only control and current run/checkpoint status", () => {
   const html = renderToStaticMarkup(createElement(TmtOperationsPanel, {
     initial: {
@@ -74,7 +89,7 @@ test("candidate dashboard shows guarded actions and the leased endpoint separate
   const html = renderToStaticMarkup(createElement(TmtOperationsPanel, { initial: {
     readiness: { ready: false, assurance: null, reason: "RUN_MISSING", run: null }, latestRun: historical, runs: [historical], checkpoints: [], progress: null,
     candidateOperations: {
-      controlsEnabled: true, pointer: { datasetId: "accepted", generation: 2, coverageThrough: "2026-11-28", assurance: "validated_unverified" },
+      initialFull: false, controlsEnabled: true, pointer: { datasetId: "accepted", generation: 2, coverageThrough: "2026-11-28", assurance: "validated_unverified" },
       accepted: [{ id: "old", assurance: "validated_unverified", version: "20261127" }],
       jobs: [
         { ...activity, id: "seed", status: "running", mode: "incremental", version: "20261116", completed: 0, total: 15,

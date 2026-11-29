@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 import { test, vi } from "vitest";
 import { TmtResponseError } from "@/modules/standards/tmt-client";
-import { TMT_TABLES } from "@/modules/standards/tmt-dataset-tables";
+import { CANONICAL_TMT_TABLES, TMT_TABLES } from "@/modules/standards/tmt-dataset-tables";
 import { aggregateManifest, versionedRegNoConflictDelta } from "@/modules/standards/dataset-release-mysql";
 import { canonicalDatasetRow } from "@/modules/standards/dataset-staging";
 import { acceptTmtCandidate, processTmtCandidateDelivery, readCandidateOperations, resumeTmtCandidate, revalidateTmtCandidate } from "@/modules/tmt/candidate-jobs";
@@ -11,6 +11,9 @@ import { activateTmtDataset, checkCandidateInvariants } from "@/modules/tmt/cand
 import { buildCandidatePlan, candidateRequestSchema } from "@/modules/tmt/candidate-plan";
 import { TmtSyncRepository } from "@/modules/tmt/persistence";
 import type { TmtSyncSource } from "@/modules/tmt/sync";
+import * as feature from "@/modules/tmt/feature";
+import { candidateMatchesTmtPointer } from "@/modules/tmt/candidate-pointer";
+import * as atomicDataset from "@/modules/tmt/atomic-dataset";
 
 const NOW = new Date("2026-11-28T10:00:00Z");
 const PLAN = [{ endpoint: "tpu", window: { begindate: "2026-11-01", enddate: "2026-11-28" } }];
@@ -18,17 +21,17 @@ const MANIFESTS = TMT_TABLES.map((t) => ({ tableName: t.targetTable, rowCount: 1
 const HASH = aggregateManifest(MANIFESTS);
 const RESULT = { affectedRows: 1 };
 
-function fakeTarget(options: { noJob?: boolean; expireAfterFetch?: boolean; loseFence?: boolean; changedBase?: boolean; acceptedRollback?: boolean; recoveryManifestsMatch?: boolean } = {}) {
+function fakeTarget(options: { noJob?: boolean; empty?: boolean; oldHistory?: boolean; expireAfterFetch?: boolean; loseFence?: boolean; changedBase?: boolean; acceptedRollback?: boolean; recoveryManifestsMatch?: boolean } = {}) {
   let job: Record<string, unknown> | null = options.noJob ? null : {
     dataset_id: "candidate", base_dataset_id: "base", base_generation: 1, requested_by: "admin", version: "20261128",
     status: "queued", mode: "full", plan: PLAN, seed_complete: 1, next_step: 0, checkpoint_results: [], attempts: 0, fence: 0, lease_live: 0,
   };
   let checkpointUpdates = 0;
-  let active = options.changedBase ? "other" : "base";
-  let generation = 1;
+  let active = options.empty ? null : options.changedBase ? "other" : "base";
+  let generation = options.empty ? 0 : 1;
   const stagedInserts: unknown[][] = [];
   const audit: string[] = [];
-  let snapshot: { job: typeof job; updates: number; active: string; generation: number; inserts: number; audits: number };
+  let snapshot: { job: typeof job; updates: number; active: string | null; generation: number; inserts: number; audits: number };
   let claims = 0;
   const run = vi.fn(async (statement: string, params: unknown[] = []): Promise<[RowDataPacket[] | typeof RESULT]> => {
     const sql = statement.replace(/\s+/g, " ");
@@ -37,6 +40,8 @@ function fakeTarget(options: { noJob?: boolean; expireAfterFetch?: boolean; lose
       coverage_through: "2026-11-25",
     } as RowDataPacket]];
     if (sql.startsWith("SELECT singleton_id") || sql.startsWith("SELECT filename FROM schema_migrations") || sql.startsWith("SELECT id FROM users")) return [[{ id: "ok" } as RowDataPacket]];
+    if (sql.startsWith("SELECT EXISTS(SELECT 1 FROM tmt_candidate_acceptances)")) return [[{ present: Number(options.oldHistory) || 0 } as RowDataPacket]];
+    if (sql.includes("AS total") && sql.includes("tmt_candidate_layouts") && sql.includes("retained_bytes")) return [[{ total: 0, failed: 0 } as RowDataPacket]];
     if (sql.startsWith("SELECT requested_by")) return [job && checkpointUpdates > 0 ? [job as RowDataPacket] : []];
     if (sql.startsWith("SELECT dataset_id FROM tmt_candidate_jobs WHERE status")) return [job && ["queued", "running"].includes(String(job.status)) ? [{ dataset_id: "candidate" } as RowDataPacket] : []];
     if (sql.startsWith("SELECT *,COALESCE") || sql.startsWith("SELECT * FROM tmt_candidate_jobs")) {
@@ -67,7 +72,7 @@ function fakeTarget(options: { noJob?: boolean; expireAfterFetch?: boolean; lose
         return [RESULT];
       }
     }
-    if (sql.startsWith("INSERT INTO standard_datasets") || sql.startsWith("INSERT INTO tmt_candidate_acceptances")) return [RESULT];
+    if (sql.startsWith("INSERT INTO standard_datasets") || sql.startsWith("INSERT INTO tmt_candidate_acceptances") || sql.startsWith("INSERT INTO tmt_candidate_layouts")) return [RESULT];
     if (sql.startsWith("INSERT INTO tmt_candidate_jobs")) {
       job = { dataset_id: params[0], base_dataset_id: params[1], base_generation: params[2], requested_by: params[3], mode: params[4],
         version: params[5], plan: JSON.parse(String(params[6])), seed_complete: params[7], status: "queued", attempts: 0, next_step: 0, fence: 0, lease_live: 0 };
@@ -118,6 +123,68 @@ function fakeSource() {
     { tpuid: "565818", fsn: "sample", manufacturer: "supplier", changeDate: "2026-11-28" },
   ]), resetAuthentication: vi.fn(async () => {}) };
 }
+
+test("only the isolated atomic target queues a first Full, using an empty generation without accepting anything", async () => {
+  const target = fakeTarget({ empty: true, noJob: true });
+  const source = fakeSource() as unknown as TmtSyncSource;
+  const dispatch = vi.fn();
+  const request = { id: "candidate", actor: "admin", mode: "full" as const };
+  const atomic = vi.spyOn(feature, "tmtAtomicPublicationEnabled").mockReturnValue(true);
+  const prep = vi.spyOn(feature, "tmtPreparationTarget").mockReturnValue(false);
+  try {
+    await assert.rejects(acceptTmtCandidate(target.pool, request, source, dispatch, NOW), /BOOTSTRAP_REQUIRED/);
+    prep.mockReturnValue(true);
+    await assert.rejects(acceptTmtCandidate(target.pool, { ...request, mode: "incremental" }, source, dispatch, NOW), /BOOTSTRAP_REQUIRED/);
+    await assert.rejects(acceptTmtCandidate(fakeTarget({ empty: true, noJob: true, oldHistory: true }).pool, request, source, dispatch, NOW), /BOOTSTRAP_REQUIRED/);
+    await acceptTmtCandidate(target.pool, request, source, dispatch, NOW);
+    assert.equal(target.job()?.base_dataset_id, request.id);
+    assert.equal(target.job()?.base_generation, 0);
+    assert.equal(target.job()?.seed_complete, 1);
+    assert.equal(target.pointer(), null);
+    assert.equal(target.audit.at(-1), "tmt.candidate_queued");
+    assert.equal(dispatch.mock.calls.length, 1);
+    const job = { mode: "full", dataset_id: request.id, base_dataset_id: request.id, base_generation: 0 };
+    const empty = { datasetId: null, generation: 0, coverageThrough: null, assurance: null };
+    assert.equal(candidateMatchesTmtPointer(empty, job), true);
+    assert.equal(candidateMatchesTmtPointer(empty, { ...job, mode: "incremental" }), false);
+    assert.equal(candidateMatchesTmtPointer({ ...empty, datasetId: "published", generation: 1 }, job), false);
+  } finally { atomic.mockRestore(); prep.mockRestore(); }
+});
+
+test("first Full approval checks the version and seal and creates generation one without a rollback target", async () => {
+  const target = fakeTarget({ empty: true });
+  const manifests = CANONICAL_TMT_TABLES.map((table) => ({ tableName: table.targetTable, rowCount: 1, contentHash: "a".repeat(64) }));
+  const hash = aggregateManifest(manifests);
+  const job = { dataset_id: "candidate", base_dataset_id: "candidate", base_generation: 0, version: "20261128", mode: "full",
+    next_step: PLAN.length + manifests.length, plan: PLAN, checkpoint_results: [{ status: "succeeded" }], status: "validated" };
+  const layout = { kind: "full" as const, baseRootId: null, patchHash: hash, sealHash: "" };
+  layout.sealHash = atomicDataset.tmtCandidateSeal(job, layout, hash, hash);
+  target.setJob(job);
+  const run = target.run.getMockImplementation()!;
+  target.run.mockImplementation(async (sql, params) => {
+    if (sql.startsWith("SELECT source,state,source_version")) return [[{ source: "TMT", state: "validated", source_version: job.version, content_hash: hash } as RowDataPacket]];
+    if (sql.startsWith("SELECT table_name,row_count,content_hash")) return [manifests.map((m) => ({
+      table_name: m.tableName, row_count: m.rowCount, content_hash: m.contentHash,
+    } as RowDataPacket))];
+    if (sql.startsWith("INSERT INTO tmt_publications")) return [RESULT];
+    return run(sql, params);
+  });
+  const atomic = vi.spyOn(feature, "tmtAtomicPublicationEnabled").mockReturnValue(true);
+  const prep = vi.spyOn(feature, "tmtPreparationTarget").mockReturnValue(true);
+  const readLayout = vi.spyOn(atomicDataset, "readCandidateLayout").mockResolvedValue(layout);
+  const inspect = vi.spyOn(atomicDataset, "canonicalTmtManifest").mockResolvedValue(hash);
+  const request = { actor: "admin", datasetId: "candidate", generation: 0, action: "promote" as const, observedVersion: job.version };
+  try {
+    await assert.rejects(activateTmtDataset(target.pool, { ...request, observedVersion: "20261129" }), /VERSION_OR_BASE_CHANGED/);
+    readLayout.mockResolvedValueOnce({ ...layout, sealHash: "invalid" });
+    await assert.rejects(activateTmtDataset(target.pool, request), /SEAL_MISMATCH/);
+    assert.equal(target.pointer(), null);
+    assert.equal((await activateTmtDataset(target.pool, request)).generation, 1);
+    assert.deepEqual(target.run.mock.calls.find(([sql]) => sql.startsWith("INSERT INTO tmt_publications"))?.[1]?.slice(0, 8),
+      [1, 0, null, "candidate", "candidate", "candidate", "candidate", null]);
+    await assert.rejects(activateTmtDataset(target.pool, { ...request, action: "rollback", generation: 1 }), /ACTIVE_DATASET_CHANGED/);
+  } finally { atomic.mockRestore(); prep.mockRestore(); readLayout.mockRestore(); inspect.mockRestore(); }
+});
 
 test("monitoring projects seed rows and offset separately from upstream checkpoints", async () => {
   const updated = new Date("2026-11-28T10:15:00Z");

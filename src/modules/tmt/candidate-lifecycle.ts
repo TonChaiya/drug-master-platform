@@ -3,7 +3,7 @@ import type { Pool, PoolConnection, RowDataPacket, ResultSetHeader } from "mysql
 import { aggregateManifest, inspectLiveTmtDataset, inspectTmtDataset, latestRegNoConflictCount, versionedGpu764169Passed, versionedRegNoConflictDelta, versionedTmtInvariantIssues } from "@/modules/standards/dataset-release-mysql";
 import type { DatasetManifest } from "@/modules/standards/dataset-release";
 import { CANONICAL_TMT_TABLES, TMT_TABLES } from "@/modules/standards/tmt-dataset-tables";
-import { readTmtPointer, type TmtAssurance } from "./candidate-pointer";
+import { candidateMatchesTmtPointer, isInitialTmtPointer, readTmtPointer, type TmtAssurance } from "./candidate-pointer";
 import { readTmtV2Readiness } from "./readiness";
 import { TMT_UNVERIFIED_REQUIRED_ENDPOINTS } from "./sync";
 import { candidatePlanSchema } from "./candidate-plan";
@@ -11,7 +11,7 @@ import { partitionHistoricalWindows, TMT_HISTORY_START } from "./windows";
 
 import { assertTmtRetention, canonicalTmtManifest, readCandidateLayout, readMaterializedRoot, tmtCandidateSeal } from "./atomic-dataset";
 import { applyAtomicTmtDelta, revertAtomicTmtDelta } from "./atomic-publication";
-import { tmtAtomicPublicationEnabled } from "./feature";
+import { tmtAtomicPublicationEnabled, tmtPreparationTarget } from "./feature";
 
 export async function tmtTransaction<T>(pool: Pool, work: (tx: PoolConnection) => Promise<T>): Promise<T> {
   const tx = await pool.getConnection();
@@ -141,16 +141,19 @@ export async function activateTmtDataset(pool: Pool, request: {
       if ((await inspectLiveTmtDataset(tx)).contentHash !== target.content_hash) throw new Error("TMT_BOOTSTRAP_LIVE_DATA_CHANGED");
       assurance = old.assurance;
     } else {
-      if (!pointer.datasetId || acceptedRows.length !== 0) throw new Error("TMT_PROMOTION_REQUIRED");
       const [jobs] = await tx.execute<RowDataPacket[]>("SELECT * FROM tmt_candidate_jobs WHERE dataset_id=? FOR UPDATE", [request.datasetId]);
       const job = jobs[0];
-      if (!job || job.status !== "validated" || Number(job.base_generation) !== pointer.generation || job.base_dataset_id !== pointer.datasetId
+      const initial = atomic && tmtPreparationTarget() && isInitialTmtPointer(pointer) && job?.mode === "full";
+      if ((!pointer.datasetId && !initial) || acceptedRows.length !== 0) throw new Error("TMT_PROMOTION_REQUIRED");
+      if (!job || job.status !== "validated" || !candidateMatchesTmtPointer(pointer, {
+        dataset_id: request.datasetId, base_dataset_id: job.base_dataset_id, base_generation: Number(job.base_generation), mode: job.mode,
+      })
         || job.version !== target.source_version || request.observedVersion !== job.version) throw new Error("TMT_CANDIDATE_VERSION_OR_BASE_CHANGED");
       const plan = candidatePlanSchema.parse(typeof job.plan === "string" ? JSON.parse(job.plan) : job.plan);
       coverageThrough = plan[0].window.enddate;
       for (const checkpoint of plan) if (checkpoint.window.enddate > coverageThrough) coverageThrough = checkpoint.window.enddate;
       if (atomic) {
-        if (!root || !layout?.patchHash || !/^[0-9a-f]{64}$/.test(layout.patchHash) || layout.kind !== (job.mode === "full" ? "full" : "delta")
+        if ((!root && !initial) || !layout?.patchHash || !/^[0-9a-f]{64}$/.test(layout.patchHash) || layout.kind !== (job.mode === "full" ? "full" : "delta")
           || tmtCandidateSeal({
             dataset_id: request.datasetId, base_dataset_id: job.base_dataset_id, base_generation: job.base_generation,
             version: job.version, mode: job.mode, next_step: job.next_step, plan: job.plan, checkpoint_results: job.checkpoint_results,
@@ -163,7 +166,7 @@ export async function activateTmtDataset(pool: Pool, request: {
           }
           publication = { root: request.datasetId, undo: null, evidence: layout.patchHash, bytes: 0 };
         } else {
-          if (!root.canonical || layout.baseRootId !== root.id) throw new Error("TMT_CANDIDATE_VERSION_OR_BASE_CHANGED");
+          if (!root?.canonical || layout.baseRootId !== root.id) throw new Error("TMT_CANDIDATE_VERSION_OR_BASE_CHANGED");
           const applied = await applyAtomicTmtDelta(tx, root.id, request.datasetId, layout.patchHash);
           if (await canonicalTmtManifest(tx, root.id) !== target.content_hash) throw new Error("TMT_CANDIDATE_MANIFEST_MISMATCH");
           await assertTmtRetention(tx, applied.bytes);
@@ -181,8 +184,9 @@ export async function activateTmtDataset(pool: Pool, request: {
       await tx.execute(
         `INSERT INTO tmt_publications (generation,previous_generation,restored_generation,dataset_id,root_id,previous_dataset_id,previous_root_id,
           undo_dataset_id,action,evidence_hash,retained_bytes,actor_user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [pointer.generation + 1, pointer.generation, publication.restored ?? null, request.datasetId, publication.root, pointer.datasetId,
-          root!.id, publication.undo, request.action === "rollback" ? "rollback" : layout!.kind, publication.evidence, publication.bytes, request.actor],
+        // Generation zero has no prior dataset. Self IDs satisfy the existing non-null lineage columns.
+        [pointer.generation + 1, pointer.generation, publication.restored ?? null, request.datasetId, publication.root, pointer.datasetId ?? request.datasetId,
+          root?.id ?? request.datasetId, publication.undo, request.action === "rollback" ? "rollback" : layout!.kind, publication.evidence, publication.bytes, request.actor],
       );
     }
     const [updated] = await tx.execute<ResultSetHeader>(

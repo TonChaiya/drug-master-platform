@@ -23,7 +23,7 @@
 - Stage 04 focused verification passed 96 tests, including the MySQL 8.4.3 integration on the dedicated Laragon schema with synthetic rows. It checked direct catalog reconciliation and manual-map preservation, stale requests and downloads, matching Dashboard/Admin/Export results, checkpoint behavior and TTMT-only access while TMT evidence was invalid. Browser end-to-end, managed Queue, TiDB budgets, aggregate RU and independent restore remain later-stage evidence.
 
 
-- The v0.8.28 development checkpoint records Stage 05 as [partially verified](TMT_ISOLATED_VERIFICATION.md). [Stage 06 preparation](OPERATIONS.md#stage-06-preparation-checkpoint) verified a source backup restore, initialized the new TiDB through 0022, transferred business records with row-digest verification and deployed v0.8.28 in an isolated protected project. Fresh account login, the three mandatory pre-cutover gates and cutover remain pending. The owner deferred fresh TMT synchronization to an authorized user.
+- The v0.8.28 development checkpoint records Stage 05 as [partially verified](TMT_ISOLATED_VERIFICATION.md). [Stage 06 preparation](OPERATIONS.md#stage-06-preparation-checkpoint) verified a source backup restore, initialized the new TiDB through 0022 and transferred business records with row-digest verification. The v0.8.29 preparation fix allows initial Full submission from an empty, guarded TMT target once execution is enabled. The three mandatory pre-cutover gates and cutover remain pending. The owner will start Full manually after the execution gates pass.
 
 ## Production baseline before the v0.8.24 hotfix
 

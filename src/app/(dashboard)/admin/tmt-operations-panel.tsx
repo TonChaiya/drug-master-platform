@@ -85,7 +85,9 @@ function CandidateControls({ candidate, onChanged }: {
   const [notice, setNotice] = useState<{ error: boolean; text: string } | null>(null);
   const pendingStart = useRef<{ input: string; id: string } | null>(null);
   const active = candidate.jobs.some((job) => job.status === "queued" || job.status === "running");
-  const enabled = candidate.controlsEnabled && Boolean(candidate.pointer.datasetId);
+  const initialFull = candidate.initialFull && !candidate.pointer.datasetId;
+  const selectableMode = initialFull ? "full" : mode;
+  const enabled = candidate.controlsEnabled && (initialFull || Boolean(candidate.pointer.datasetId));
 
   async function submit(data: object, success: string) {
     setBusy(true);
@@ -110,7 +112,7 @@ function CandidateControls({ candidate, onChanged }: {
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
-    const input = { mode, begin: String(fields.get("begin") || "") || undefined, end: String(fields.get("end") || "") || undefined };
+    const input = { mode: selectableMode, begin: String(fields.get("begin") || "") || undefined, end: String(fields.get("end") || "") || undefined };
     const key = JSON.stringify(input);
     if (pendingStart.current?.input !== key) pendingStart.current = { input: key, id: crypto.randomUUID() };
     if (await submit({ action: "start", ...input, id: pendingStart.current.id }, "รับงานแล้ว เปิดหน้านี้ภายหลังเพื่อติดตามได้")) pendingStart.current = null;
@@ -127,13 +129,14 @@ function CandidateControls({ candidate, onChanged }: {
       <p className="type-help">ชุดที่ใช้งาน {candidate.pointer.datasetId ?? "รอรับรองชุดข้อมูลฐาน"}{candidate.pointer.assurance ? ` · ${candidate.pointer.assurance}` : ""}</p>
       {candidate.materializedRoot ? <p className="type-help break-all">Generation {candidate.pointer.generation} · ชุดฐาน {candidate.materializedRoot}</p> : null}
       {candidate.sourceVersion ? <p className="type-help">เวอร์ชัน {candidate.sourceVersion} · ครอบคลุมถึง {candidate.pointer.coverageThrough ?? "—"}</p> : null}
-      {!enabled ? <Alert tone="info">การสั่งงาน TMT ผ่านเว็บยังไม่เปิดใช้งาน หรือยังไม่ได้รับรองชุดข้อมูลฐาน</Alert> : null}
-      {enabled ? (
+      {!enabled ? <Alert tone="info">{initialFull ? "รอยืนยันการทดสอบ TiDB, Managed Queue และการกู้คืนข้อมูลก่อนเปิดให้ซิงก์" : "การสั่งงาน TMT ผ่านเว็บยังไม่เปิดใช้งาน หรือยังไม่ได้รับรองชุดข้อมูลฐาน"}</Alert> : null}
+      {enabled || initialFull ? (
         <form onSubmit={(event) => void start(event)} className="grid gap-2 sm:grid-cols-2">
-          <label className="type-caption grid gap-1">โหมด<select className="input" value={mode} onChange={(e) => setMode(e.target.value === "full" ? "full" : "incremental")}><option value="incremental">Incremental</option><option value="full">Full</option></select></label>
-          <label className="type-caption grid gap-1">วันสิ้นสุด (วันนี้ตามเวลาไทย)<input className="input" name="end" type="date" /></label>
-          {mode === "incremental" ? <label className="type-caption grid gap-1">วันเริ่มต้น (เว้นว่างเพื่อใช้ช่วงต่อเนื่องจากชุดฐาน)<input className="input" name="begin" type="date" min="2013-01-01" /></label> : <p className="type-help self-center">Full เริ่มวันที่ 2013-01-01</p>}
-          <Button type="submit" size="sm" className="self-end" disabled={active || busy} loading={busy}>เริ่มซิงก์</Button>
+          {initialFull ? <p className="type-caption">Full ครั้งแรก · ต้องอนุมัติชุดข้อมูลหลังการตรวจสอบ</p>
+            : <label className="type-caption grid gap-1">โหมด<select className="input" value={mode} onChange={(e) => setMode(e.target.value === "full" ? "full" : "incremental")}><option value="incremental">Incremental</option><option value="full">Full</option></select></label>}
+          <label className="type-caption grid gap-1">วันสิ้นสุด (วันนี้ตามเวลาไทย)<input className="input" name="end" type="date" disabled={!enabled} /></label>
+          {selectableMode === "incremental" ? <label className="type-caption grid gap-1">วันเริ่มต้น (เว้นว่างเพื่อใช้ช่วงต่อเนื่องจากชุดฐาน)<input className="input" name="begin" type="date" min="2013-01-01" /></label> : <p className="type-help self-center">Full เริ่มวันที่ 2013-01-01</p>}
+          <Button type="submit" size="sm" className="self-end" disabled={!enabled || active || busy} loading={busy}>{initialFull ? "เริ่ม Full Sync ครั้งแรก" : "เริ่มซิงก์"}</Button>
         </form>
       ) : null}
       {notice ? <Alert tone={notice.error ? "danger" : "success"}>{notice.text}</Alert> : null}
