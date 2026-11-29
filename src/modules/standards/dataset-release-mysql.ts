@@ -14,7 +14,7 @@ import {
 import { canonicalizeTmtValidationCheckpoints, parseTmtValidationEvidence } from "@/modules/tmt/validation";
 import { TMT_UNVERIFIED_REQUIRED_ENDPOINTS } from "@/modules/tmt/sync";
 import { canonicalDatasetRow } from "./dataset-staging";
-import { TMT_TABLES, type DatasetTableDefinition } from "./tmt-dataset-tables";
+import { CANONICAL_TMT_TABLES, TMT_TABLES, type DatasetTableDefinition } from "./tmt-dataset-tables";
 
 type Executor = Pick<PoolConnection, "execute" | "query">;
 
@@ -46,7 +46,7 @@ export function aggregateManifest(manifests: DatasetManifest[]): string {
   return createHash("sha256").update(payload).digest("hex");
 }
 
-async function tableColumns(executor: Executor, tableName: string): Promise<string[]> {
+export async function tableColumns(executor: Executor, tableName: string): Promise<string[]> {
   const [rows] = await executor.execute<RowDataPacket[]>(
     "SELECT COLUMN_NAME AS column_name FROM information_schema.COLUMNS WHERE table_schema=DATABASE() AND table_name=? ORDER BY ORDINAL_POSITION",
     [tableName],
@@ -78,10 +78,17 @@ async function inspectTables(
   definitions: readonly DatasetTableDefinition[],
   batchSize: number,
   datasetId?: string,
+  exactKeys = false,
 ): Promise<DatasetInspection> {
   const manifests: DatasetManifest[] = [];
   for (const definition of definitions) {
-    const columns = await compatibleColumns(executor, definition);
+    const columns = definition.sourceTable === definition.targetTable
+      ? await tableColumns(executor, definition.targetTable) : await compatibleColumns(executor, definition);
+    const selection = columns.map((name) => {
+      const column = quote(name);
+      return exactKeys && definition.primaryKey.includes(name) && /^(?:.*id|tpucode|concept[12])$/.test(name)
+        ? `CAST(m.${column} AS CHAR) AS ${column}` : `m.${column}`;
+    }).join(",");
     const hash = createHash("sha256");
     let rowCount = 0;
     for (let offset = 0; ; offset += batchSize) {
@@ -89,7 +96,7 @@ async function inspectTables(
       const params: Array<string | number> = datasetId ? [datasetId, batchSize, offset] : [batchSize, offset];
       // TiDB Serverless rejects prepared LIMIT/OFFSET parameters. mysql2 formats these bounded values on the text protocol.
       const [rows] = await executor.query<RowDataPacket[]>(
-        `SELECT ${columns.map(quote).join(",")} FROM ${quote(datasetId ? definition.targetTable : definition.sourceTable)}${where} ORDER BY ${definition.primaryKey.map(quote).join(",")} LIMIT ? OFFSET ?`,
+        `SELECT ${selection} FROM ${quote(datasetId ? definition.targetTable : definition.sourceTable)} m${where} ORDER BY ${definition.primaryKey.map((key) => "m." + quote(key)).join(",")} LIMIT ? OFFSET ?`,
         params,
       );
       for (const row of rows) {
@@ -114,10 +121,10 @@ export function inspectLiveTmtDataset(executor: Executor): Promise<DatasetInspec
   return inspectTables(executor, TMT_TABLES, 1000);
 }
 
-export async function inspectTmtDatasetTable(executor: Executor, datasetId: string, index: number): Promise<DatasetManifest> {
-  const table = TMT_TABLES[index];
+export async function inspectTmtDatasetTable(executor: Executor, datasetId: string, index: number, tables = TMT_TABLES): Promise<DatasetManifest> {
+  const table = tables[index];
   if (!table) throw new DatasetReleaseError("Invalid TMT manifest step", "INVALID_IDENTIFIER");
-  return (await inspectTables(executor, [table], 1000, datasetId)).manifests[0]!;
+  return (await inspectTables(executor, [table], 1000, datasetId, tables === CANONICAL_TMT_TABLES)).manifests[0]!;
 }
 
 /** Copy a bounded batch from an immutable accepted snapshot. Caller holds the destination job fence. */

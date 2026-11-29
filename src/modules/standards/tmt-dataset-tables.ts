@@ -21,8 +21,16 @@ export const TMT_TABLES: readonly DatasetTableDefinition[] = [
   { sourceTable: "tmt_regno", targetTable: "tmt_dataset_regno", primaryKey: ["tpuid", "change_date", "regno"] },
 ];
 
-export function versionedTmtTable(liveTable: string): string {
-  const definition = TMT_TABLES.find((table) => table.sourceTable === liveTable);
+const canonicalTemporal = new Set(["tmt_nlem", "tmt_atc", "tmt_regno"]);
+
+export const CANONICAL_TMT_TABLES: readonly DatasetTableDefinition[] = [
+  ...TMT_TABLES.map((table) => canonicalTemporal.has(table.sourceTable)
+    ? { ...table, targetTable: table.targetTable.replace("tmt_dataset_", "tmt_dataset_raw_") } : table),
+  { sourceTable: "tmt_dataset_imagelist", targetTable: "tmt_dataset_imagelist", primaryKey: ["tpuid", "change_date", "fsn_hash"] },
+];
+
+export function versionedTmtTable(liveTable: string, canonical = false): string {
+  const definition = (canonical ? CANONICAL_TMT_TABLES : TMT_TABLES).find((table) => table.sourceTable === liveTable);
   if (!definition) throw new Error("Unknown TMT source table");
   return definition.targetTable;
 }

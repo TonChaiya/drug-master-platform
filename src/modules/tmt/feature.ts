@@ -28,6 +28,12 @@ export function independentTmtDatasetsEnabled(env: EnvLike = process.env): boole
   return env.TMT_INDEPENDENT_DATASET_ENABLED === "1";
 }
 
+/** Stage 03 is rehearsal-only until the generation-pinned consumers are integrated. */
+export function tmtAtomicPublicationEnabled(env: EnvLike = process.env): boolean {
+  return env.TMT_ATOMIC_PUBLICATION_ENABLED === "1" && independentTmtDatasetsEnabled(env)
+    && !activeStandardReleaseEnabled(env) && env.VERCEL_ENV !== "production";
+}
+
 export function tmtCandidateControlsEnabled(env: EnvLike = process.env): boolean {
   return env.TMT_CANDIDATE_OPERATIONS_ENABLED === "1"
     && env.VERCEL_ENV === "production"

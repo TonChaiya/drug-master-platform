@@ -1,6 +1,6 @@
 import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { aggregateManifest, inspectTmtDatasetTable, seedTmtDatasetBatch } from "@/modules/standards/dataset-release-mysql";
-import { TMT_TABLES } from "@/modules/standards/tmt-dataset-tables";
+import { CANONICAL_TMT_TABLES, TMT_TABLES } from "@/modules/standards/tmt-dataset-tables";
 import { RemoteResponseError, TmtApiError, TmtResponseError } from "@/modules/standards/tmt-client";
 import { buildCandidatePlan, candidatePlanSchema, isPinnedTmtVersion, type CandidateRequest } from "./candidate-plan";
 import { auditCandidate, checkCandidateInvariants, lockTmtWriter, readCandidateInvariantReport, requireCandidateAdmin, tmtTransaction } from "./candidate-lifecycle";
@@ -8,6 +8,9 @@ import { readTmtPointer } from "./candidate-pointer";
 import { TmtSyncRepository, type TmtDataWarning } from "./persistence";
 import { isTransientTmtError } from "./retry";
 import type { TmtSyncSource } from "./sync";
+
+import { assertTmtRetention, canonicalTmtManifest, effectiveCandidateReader, readCandidateLayout, readMaterializedRoot, tmtCandidateSeal } from "./atomic-dataset";
+import { tmtAtomicPublicationEnabled } from "./feature";
 
 const MAX_STEP_ATTEMPTS = 4;
 const LEASE_SECONDS = 270;
@@ -54,11 +57,17 @@ export async function acceptTmtCandidate(pool: Pool, request: CandidateRequest &
     const [conflicting] = await tx.query<RowDataPacket[]>("SELECT dataset_id FROM tmt_candidate_jobs WHERE status IN ('queued','running') LIMIT 1 FOR UPDATE");
     if (conflicting.length) throw new Error("TMT_JOB_ALREADY_ACTIVE");
     const plan = buildCandidatePlan(request, now, pointer.coverageThrough);
+    const atomic = tmtAtomicPublicationEnabled();
+    const root = atomic ? await readMaterializedRoot(tx, pointer.datasetId, pointer.generation) : null;
+    if (root && request.mode === "incremental" && !root.canonical) throw new Error("TMT_CANONICAL_FULL_REQUIRED");
+    if (atomic) await assertTmtRetention(tx);
     await tx.execute("INSERT INTO standard_datasets (id,source,state,source_version) VALUES (?,'TMT','writing',?)", [request.id, version]);
+    if (atomic) await tx.execute("INSERT INTO tmt_candidate_layouts (dataset_id,storage_kind,base_root_id) VALUES (?,?,?)",
+      [request.id, request.mode === "full" ? "full" : "delta", request.mode === "full" ? null : root!.id]);
     await tx.execute(
       `INSERT INTO tmt_candidate_jobs (dataset_id,base_dataset_id,base_generation,requested_by,mode,status,version,plan,checkpoint_results,seed_complete)
        VALUES (?,?,?,?,?,'queued',?,?,JSON_ARRAY(),?)`,
-      [request.id, pointer.datasetId, pointer.generation, request.actor, request.mode, version, JSON.stringify(plan), Number(request.mode === "full")],
+      [request.id, pointer.datasetId, pointer.generation, request.actor, request.mode, version, JSON.stringify(plan), Number(atomic || request.mode === "full")],
     );
     await auditCandidate(tx, request.actor, request.id, "tmt.candidate_queued", { mode: request.mode, version, checkpointCount: plan.length, baseId: pointer.datasetId });
     // Acknowledged dispatch before commit. A delivery that races this transaction retries the missing job.
@@ -97,15 +106,15 @@ function checkpointsComplete(job: CandidateJob, total: number) {
     && results.every((result) => result?.status === "succeeded");
 }
 
-function canRevalidate(job: CandidateJob, total: number) {
+function canRevalidate(job: CandidateJob, total: number, manifestCount = TMT_TABLES.length) {
   return job.status === "failed" && job.error_code === "TMT_CANDIDATE_INVARIANTS_FAILED"
     && ["full", "incremental"].includes(job.mode) && !Number(job.lease_live)
-    && Number(job.next_step) === total + TMT_TABLES.length && checkpointsComplete(job, total);
+    && Number(job.next_step) === total + manifestCount && checkpointsComplete(job, total);
 }
 
-async function storedCandidateManifests(tx: PoolConnection, id: string) {
+async function storedCandidateManifests(tx: PoolConnection, id: string, tables = TMT_TABLES) {
   const [rows] = await tx.execute<RowDataPacket[]>("SELECT table_name,row_count,content_hash FROM standard_dataset_manifests WHERE dataset_id=?", [id]);
-  if (rows.length !== TMT_TABLES.length || TMT_TABLES.some((t) => !rows.some((m) => m.table_name === t.targetTable))
+  if (rows.length !== tables.length || tables.some((t) => !rows.some((m) => m.table_name === t.targetTable))
     || rows.some((m) => !/^[0-9a-f]{64}$/.test(String(m.content_hash)) || Number(m.row_count) < 0)
     || rows.filter((m) => ["tmt_dataset_concepts", "tmt_dataset_tpu", "tmt_dataset_mastertmt"].includes(m.table_name)).some((m) => Number(m.row_count) <= 0)) {
     throw new Error("TMT_CANDIDATE_INCOMPLETE");
@@ -121,7 +130,8 @@ export async function revalidateTmtCandidate(pool: Pool, id: string, actor: stri
     const job = await lockedJob(tx, id);
     await requireCandidateAdmin(tx, actor);
     const plan = candidatePlanSchema.parse(decodeJson(job.plan));
-    if (!canRevalidate(job, plan.length) || !isPinnedTmtVersion(version) || version !== job.version
+    const tables = tmtAtomicPublicationEnabled() && await readCandidateLayout(tx, id) ? CANONICAL_TMT_TABLES : TMT_TABLES;
+    if (!canRevalidate(job, plan.length, tables.length) || !isPinnedTmtVersion(version) || version !== job.version
       || pointer.datasetId !== job.base_dataset_id || pointer.generation !== Number(job.base_generation)) {
       throw new Error("TMT_JOB_NOT_REVALIDATABLE");
     }
@@ -136,7 +146,7 @@ export async function revalidateTmtCandidate(pool: Pool, id: string, actor: stri
       [id, version],
     );
     if (dataset.length !== 1) throw new Error("TMT_CANDIDATE_INCOMPLETE");
-    await storedCandidateManifests(tx, id);
+    await storedCandidateManifests(tx, id, tables);
     // Replay only the manifest steps as verification. Seed and API results stay intact.
     await tx.execute("UPDATE tmt_candidate_jobs SET status='queued',next_step=?,attempts=0,lease_until=NULL,error_code=?,fence=fence+1 WHERE dataset_id=?",
       [plan.length, RECOVERY, id]);
@@ -147,10 +157,19 @@ export async function revalidateTmtCandidate(pool: Pool, id: string, actor: stri
 
 export async function readFailedCandidateDiagnostics(pool: Pool, id: string) {
   const [rows] = await pool.execute<CandidateJob[]>(
-    "SELECT mode,base_dataset_id FROM tmt_candidate_jobs WHERE dataset_id=? AND status='failed' AND error_code='TMT_CANDIDATE_INVARIANTS_FAILED'", [id],
+    "SELECT mode,base_dataset_id,base_generation FROM tmt_candidate_jobs WHERE dataset_id=? AND status='failed' AND error_code='TMT_CANDIDATE_INVARIANTS_FAILED'", [id],
   );
   const job = rows[0];
-  return job ? readCandidateInvariantReport(pool, id, job.mode === "incremental" ? job.base_dataset_id : undefined) : null;
+  if (!job) return null;
+  const layout = tmtAtomicPublicationEnabled() ? await readCandidateLayout(pool, id) : undefined;
+  if (!layout) return readCandidateInvariantReport(pool, id, job.mode === "incremental" ? job.base_dataset_id : undefined);
+  if (!layout.baseRootId) return readCandidateInvariantReport(effectiveCandidateReader(pool, id, null), id);
+  const root = layout.baseRootId;
+  return tmtTransaction(pool, async (tx) => {
+    const pointer = await readTmtPointer(tx, true);
+    if (pointer.datasetId !== job.base_dataset_id || pointer.generation !== Number(job.base_generation)) return null;
+    return readCandidateInvariantReport(effectiveCandidateReader(tx, id, root), id, root);
+  });
 }
 
 async function readCandidateSeedProgress(pool: Pool, id: string) {
@@ -191,13 +210,16 @@ export async function readCandidateOperations(pool: Pool) {
   );
   const seeding = rows.find((job) => job.mode === "incremental" && !Number(job.seed_complete) && ["queued", "running"].includes(job.status));
   const seed = seeding ? await readCandidateSeedProgress(pool, seeding.dataset_id).catch(() => null) : null;
-  return { pointer, jobs: rows.map((job) => {
+  const layouts = tmtAtomicPublicationEnabled()
+    ? await Promise.all(rows.map((job) => readCandidateLayout(pool, job.dataset_id))) : [];
+  return { pointer, jobs: rows.map((job, index) => {
+    const manifestCount = layouts[index] ? CANONICAL_TMT_TABLES.length : TMT_TABLES.length;
     const plan = candidatePlanSchema.parse(decodeJson(job.plan));
     const nextStep = Number(job.next_step);
     const finished = Math.min(nextStep, plan.length);
     const leaseLive = Number(job.lease_live) === 1;
     const stage: "seed" | "checkpoints" | "manifest" | "validation" = !Number(job.seed_complete) ? "seed" : nextStep < plan.length ? "checkpoints"
-      : nextStep < plan.length + TMT_TABLES.length ? "manifest" : "validation";
+      : nextStep < plan.length + manifestCount ? "manifest" : "validation";
     const baseMatches = Number(job.base_generation) === pointer.generation && job.base_dataset_id === pointer.datasetId;
     const results = decodeJson(job.checkpoint_results);
     const checkpointWarnings = plan.flatMap((checkpoint, index) => {
@@ -208,8 +230,8 @@ export async function readCandidateOperations(pool: Pool) {
       id: job.dataset_id, status: job.status, mode: job.mode, version: job.version, completed: finished, total: plan.length,
       received: Number(job.received_rows), written: Number(job.written_rows), warnings: Number(job.warnings_count),
       errorCode: job.error_code === RECOVERY ? null : job.error_code,
-      revalidating: job.error_code === RECOVERY, revalidatable: baseMatches && canRevalidate(job, plan.length),
-      manifestCompleted: Math.min(TMT_TABLES.length, Math.max(0, nextStep - plan.length)), manifestTotal: TMT_TABLES.length, checkpointWarnings,
+      revalidating: job.error_code === RECOVERY, revalidatable: baseMatches && canRevalidate(job, plan.length, manifestCount),
+      manifestCompleted: Math.min(manifestCount, Math.max(0, nextStep - plan.length)), manifestTotal: manifestCount, checkpointWarnings,
       stage, seed: seeding?.dataset_id === job.dataset_id ? seed : null, nextStep,
       updatedAt: job.updated_at.toISOString(), attempts: Number(job.attempts), fence: Number(job.fence),
       leaseUntil: job.lease_until?.toISOString() ?? null, leaseLive,
@@ -268,6 +290,9 @@ export async function processTmtCandidateDelivery(pool: Pool, id: string, source
   try {
     const plan = candidatePlanSchema.parse(decodeJson(claim.plan));
     const step = Number(claim.next_step);
+    const layout = tmtAtomicPublicationEnabled() ? await readCandidateLayout(pool, id) : undefined;
+    const tables = layout ? CANONICAL_TMT_TABLES : TMT_TABLES;
+    const candidateReader = (tx: PoolConnection) => layout ? effectiveCandidateReader(tx, id, layout.baseRootId) : tx;
     const checkpoint = plan[step];
     const recovering = claim.error_code === RECOVERY;
     if (recovering && (step < plan.length || !checkpointsComplete(claim, plan.length))) throw new Error("TMT_CANDIDATE_INCOMPLETE");
@@ -282,7 +307,12 @@ export async function processTmtCandidateDelivery(pool: Pool, id: string, source
       await withFence(async (tx) => {
         const result = await new TmtSyncRepository(pool).persistCandidateRows(tx, id, {
           runId: id, endpoint: checkpoint.endpoint, window: checkpoint.window, rows, version: claim.version, syncedAt: new Date(),
-        });
+        }, layout);
+        if (layout && result.writtenRows > 0) {
+          const reserve = Buffer.byteLength(JSON.stringify(rows, (_, value) => typeof value === "bigint" ? value.toString() : value)) * 8 + result.writtenRows * 1024;
+          await assertTmtRetention(tx, reserve);
+          await tx.execute("UPDATE tmt_candidate_layouts SET retained_bytes=retained_bytes+? WHERE dataset_id=? AND patch_hash IS NULL", [reserve, id]);
+        }
         await tx.execute(
           `UPDATE tmt_candidate_jobs SET status='queued',next_step=next_step+1,attempts=0,received_rows=received_rows+?,written_rows=written_rows+?,
            warnings_count=warnings_count+?,checkpoint_results=JSON_ARRAY_APPEND(checkpoint_results,'$',CAST(? AS JSON)) WHERE dataset_id=?`,
@@ -293,11 +323,11 @@ export async function processTmtCandidateDelivery(pool: Pool, id: string, source
         );
       });
       continued = true;
-    } else if (step < plan.length + TMT_TABLES.length) {
+    } else if (step < plan.length + tables.length) {
       await withFence(async (tx) => {
-        const manifest = await inspectTmtDatasetTable(tx, id, step - plan.length);
+        const manifest = await inspectTmtDatasetTable(candidateReader(tx), id, step - plan.length, tables);
         if (recovering) {
-          const stored = (await storedCandidateManifests(tx, id)).find((row) => row.tableName === manifest.tableName);
+          const stored = (await storedCandidateManifests(tx, id, tables)).find((row) => row.tableName === manifest.tableName);
           if (stored?.rowCount !== manifest.rowCount || stored.contentHash !== manifest.contentHash) throw new Error("TMT_CANDIDATE_MANIFEST_MISMATCH");
         } else {
           await tx.execute("INSERT INTO standard_dataset_manifests (dataset_id,table_name,row_count,content_hash) VALUES (?,?,?,?)",
@@ -311,9 +341,18 @@ export async function processTmtCandidateDelivery(pool: Pool, id: string, source
       await withFence(async (tx) => {
         const [dataset] = await tx.execute<RowDataPacket[]>("SELECT id FROM standard_datasets WHERE id=? AND source='TMT' AND state='writing' FOR UPDATE", [id]);
         if (dataset.length !== 1 || !checkpointsComplete(claim, plan.length)
-          || step !== plan.length + TMT_TABLES.length) throw new Error("TMT_CANDIDATE_INCOMPLETE");
-        const report = await checkCandidateInvariants(tx, id, claim.mode === "incremental" ? claim.base_dataset_id : undefined);
-        const hash = aggregateManifest(await storedCandidateManifests(tx, id));
+          || step !== plan.length + tables.length) throw new Error("TMT_CANDIDATE_INCOMPLETE");
+        const report = await checkCandidateInvariants(candidateReader(tx), id, layout?.baseRootId ?? (claim.mode === "incremental" ? claim.base_dataset_id : undefined));
+        const hash = aggregateManifest(await storedCandidateManifests(tx, id, tables));
+        if (layout) {
+          const patchHash = layout.kind === "full" ? hash : await canonicalTmtManifest(tx, id);
+          const seal = tmtCandidateSeal(claim, layout, hash, patchHash);
+          const [sealed] = await tx.execute<ResultSetHeader>(
+            "UPDATE tmt_candidate_layouts SET patch_hash=?,seal_hash=? WHERE dataset_id=? AND patch_hash IS NULL AND seal_hash IS NULL",
+            [patchHash, seal, id],
+          );
+          if (sealed.affectedRows !== 1) throw new Error("TMT_CANDIDATE_SEAL_MISMATCH");
+        }
         await tx.execute("UPDATE standard_datasets SET state='validated',content_hash=?,completed_at=UTC_TIMESTAMP(3) WHERE id=?", [hash, id]);
         await tx.execute("UPDATE tmt_candidate_jobs SET status='validated',error_code=NULL WHERE dataset_id=?", [id]);
         await auditCandidate(tx, claim.requested_by, id, "tmt.candidate_validated", {
