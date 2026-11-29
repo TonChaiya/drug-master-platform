@@ -24,6 +24,7 @@
 
 
 - The v0.8.28 development checkpoint recorded Stage 05 as partially verified. [Stage 06 preparation](OPERATIONS.md#stage-06-preparation-checkpoint) initialized the new TiDB through 0022, transferred verified business records and [closed the three isolated execution gates](TMT_ISOLATED_VERIFICATION.md#confirmed-compatibility-fix-and-remaining-gates). The v0.8.29 protected deployment is enabled for owner-triggered first Full. Live candidate validation, approval and cutover remain pending.
+- Stage 06 preparation v0.8.30 records exhausted ImageList requests as incomplete optional checkpoints in Full and Incremental. The rest of validation and the on-demand image route retain their existing requirements.
 
 ## Production baseline before the v0.8.24 hotfix
 

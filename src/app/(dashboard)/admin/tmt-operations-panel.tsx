@@ -168,10 +168,10 @@ function CandidateControls({ candidate, onChanged }: {
           {job.errorCode === "TMT_CANDIDATE_INVARIANTS_FAILED" ? <FailedCandidateDiagnostics id={job.id} /> : null}
           {job.checkpointWarnings?.length ? <details>
             <summary className="cursor-pointer type-caption">รายละเอียดคำเตือนจาก TMT API</summary>
-            {job.checkpointWarnings.map(({ endpoint, window, count, details }) => (
+            {job.checkpointWarnings.map(({ endpoint, window, count, details, incomplete, errorCode }) => (
               <p key={`${endpoint}:${window.begindate}:${window.enddate}`} className="break-words">
                 {endpoint} · {window.begindate} – {window.enddate} · {number(count)} รายการ
-                {details.length ? ` · ${details.map(({ code, key }) => `${code} (${key})`).join(", ")}` : " · ประวัติเดิมบันทึกเฉพาะจำนวน"}
+                {incomplete ? ` · ข้อมูลช่วงนี้ไม่ครบ (${errorCode})` : details.length ? ` · ${details.map(({ code, key }) => `${code} (${key})`).join(", ")}` : " · ประวัติเดิมบันทึกเฉพาะจำนวน"}
                 {details.length > 0 && count > details.length ? ` · แสดง ${details.length} รายการแรก` : ""}
               </p>
             ))}

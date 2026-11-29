@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 import { test, vi } from "vitest";
-import { TmtResponseError } from "@/modules/standards/tmt-client";
+import { RemoteResponseError, TmtResponseError } from "@/modules/standards/tmt-client";
 import { CANONICAL_TMT_TABLES, TMT_TABLES } from "@/modules/standards/tmt-dataset-tables";
 import { aggregateManifest, versionedRegNoConflictDelta } from "@/modules/standards/dataset-release-mysql";
 import { canonicalDatasetRow } from "@/modules/standards/dataset-staging";
@@ -93,6 +93,9 @@ function fakeTarget(options: { noJob?: boolean; empty?: boolean; oldHistory?: bo
     if (sql.startsWith("UPDATE tmt_candidate_jobs SET status='queued',next_step=next_step+1")) {
       checkpointUpdates += 1;
       Object.assign(job!, { status: "queued", next_step: Number(job?.next_step) + 1, attempts: 0 });
+      if (sql.includes("warnings_count=warnings_count+1")) {
+        (job!.checkpoint_results as unknown[]).push(JSON.parse(String(params[0])));
+      }
       return [RESULT];
     }
     if (sql.startsWith("UPDATE tmt_candidate_jobs SET status=?,error_code=?")) {
@@ -117,6 +120,29 @@ function fakeTarget(options: { noJob?: boolean; empty?: boolean; oldHistory?: bo
   return { pool, run, setJob: (update: Record<string, unknown>) => Object.assign(job!, update), updates: () => checkpointUpdates,
     pointer: () => active, inserts: stagedInserts, audit, job: () => job };
 }
+
+test("only an exhausted ImageList fetch records incomplete coverage and continues the same job", async () => {
+  const window = { begindate: "2020-12-30", enddate: "2021-12-29" };
+  for (const [mode, endpoint, stage, shouldContinue] of [
+    ["full", "imagelist", "/imagelist", true],
+    ["incremental", "imagelist", "/imagelist", true],
+    ["full", "regno", "/regno", false],
+    ["full", "atc", "/atc", false],
+    ["full", "imagelist", "token", false],
+  ] as const) {
+    const target = fakeTarget();
+    target.setJob({ mode, attempts: 3, plan: [{ endpoint, window }] });
+    const dispatch = vi.fn(async () => {});
+    const source: TmtSyncSource = { ...fakeSource(), fetch: async () => { throw new RemoteResponseError(500, stage); } };
+    assert.equal(await processTmtCandidateDelivery(target.pool, "candidate", source, dispatch), shouldContinue ? "continued" : "complete");
+    assert.equal(target.job()?.next_step, shouldContinue ? 1 : 0);
+    assert.equal(target.inserts.length, 0);
+    assert.equal(dispatch.mock.calls.length, Number(shouldContinue));
+    assert.deepEqual(target.job()?.checkpoint_results, shouldContinue ? [
+      { endpoint, window, status: "optional_failed", coverage: "incomplete", errorCode: "TMT_HTTP_500", received: 0, written: 0, warnings: 1, attempts: 4 },
+    ] : []);
+  }
+});
 
 function fakeSource() {
   return { version: vi.fn(async () => "20261128"), fetch: vi.fn(async () => [

@@ -2,7 +2,7 @@ import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from "mysql
 import { aggregateManifest, inspectTmtDatasetTable, seedTmtDatasetBatch } from "@/modules/standards/dataset-release-mysql";
 import { CANONICAL_TMT_TABLES, TMT_TABLES } from "@/modules/standards/tmt-dataset-tables";
 import { RemoteResponseError, TmtApiError, TmtResponseError } from "@/modules/standards/tmt-client";
-import { buildCandidatePlan, candidatePlanSchema, isPinnedTmtVersion, type CandidateRequest } from "./candidate-plan";
+import { buildCandidatePlan, candidatePlanSchema, isPinnedTmtVersion, type CandidateCheckpoint, type CandidateRequest } from "./candidate-plan";
 import { auditCandidate, checkCandidateInvariants, lockTmtWriter, readCandidateInvariantReport, requireCandidateAdmin, tmtTransaction } from "./candidate-lifecycle";
 import { candidateMatchesTmtPointer, isInitialTmtPointer, readTmtPointer } from "./candidate-pointer";
 import { TmtSyncRepository, type TmtDataWarning } from "./persistence";
@@ -107,16 +107,22 @@ function canResumeCandidate(job: Pick<CandidateJob, "status" | "lease_live" | "r
     || (["queued", "running"].includes(job.status) && Number(job.lease_live) === 0 && Number(job.recovery_due) === 1);
 }
 
-function checkpointsComplete(job: CandidateJob, total: number) {
+function checkpointsComplete(job: CandidateJob, plan: CandidateCheckpoint[]) {
   const results = decodeJson(job.checkpoint_results);
-  return Number(job.seed_complete) === 1 && Array.isArray(results) && results.length === total
-    && results.every((result) => result?.status === "succeeded");
+  return Number(job.seed_complete) === 1 && Array.isArray(results) && results.length === plan.length
+    && plan.every(({ endpoint, window }, index) => {
+      const result = results[index];
+      return result?.status === "succeeded" || (endpoint === "imagelist" && result?.status === "optional_failed"
+        && result.endpoint === endpoint && result.coverage === "incomplete"
+        && result.window?.begindate === window.begindate && result.window?.enddate === window.enddate
+        && typeof result.errorCode === "string" && /^TMT_[A-Z0-9_]+$/.test(result.errorCode));
+    });
 }
 
-function canRevalidate(job: CandidateJob, total: number, manifestCount = TMT_TABLES.length) {
+function canRevalidate(job: CandidateJob, plan: CandidateCheckpoint[], manifestCount = TMT_TABLES.length) {
   return job.status === "failed" && job.error_code === "TMT_CANDIDATE_INVARIANTS_FAILED"
     && ["full", "incremental"].includes(job.mode) && !Number(job.lease_live)
-    && Number(job.next_step) === total + manifestCount && checkpointsComplete(job, total);
+    && Number(job.next_step) === plan.length + manifestCount && checkpointsComplete(job, plan);
 }
 
 async function storedCandidateManifests(tx: PoolConnection, id: string, tables = TMT_TABLES) {
@@ -138,7 +144,7 @@ export async function revalidateTmtCandidate(pool: Pool, id: string, actor: stri
     await requireCandidateAdmin(tx, actor);
     const plan = candidatePlanSchema.parse(decodeJson(job.plan));
     const tables = tmtAtomicPublicationEnabled() && await readCandidateLayout(tx, id) ? CANONICAL_TMT_TABLES : TMT_TABLES;
-    if (!canRevalidate(job, plan.length, tables.length) || !isPinnedTmtVersion(version) || version !== job.version
+    if (!canRevalidate(job, plan, tables.length) || !isPinnedTmtVersion(version) || version !== job.version
       || !candidateMatchesTmtPointer(pointer, job)) {
       throw new Error("TMT_JOB_NOT_REVALIDATABLE");
     }
@@ -252,13 +258,15 @@ export async function readCandidateOperations(pool: Pick<Pool, "query" | "execut
     const results = decodeJson(job.checkpoint_results);
     const checkpointWarnings = plan.flatMap((checkpoint, index) => {
       const result = Array.isArray(results) ? results[index] : null;
-      return Number(result?.warnings) > 0 ? [{ ...checkpoint, count: Number(result.warnings), details: (result.warningDetails ?? []) as TmtDataWarning[] }] : [];
+      return Number(result?.warnings) > 0 ? [{ ...checkpoint, count: Number(result.warnings), details: (result.warningDetails ?? []) as TmtDataWarning[],
+        ...(result.status === "optional_failed" ? { incomplete: true, errorCode: String(result.errorCode) } : {}),
+      }] : [];
     });
     return {
       id: job.dataset_id, status: job.status, mode: job.mode, version: job.version, completed: finished, total: plan.length,
       received: Number(job.received_rows), written: Number(job.written_rows), warnings: Number(job.warnings_count),
       errorCode: job.error_code === RECOVERY ? null : job.error_code,
-      revalidating: job.error_code === RECOVERY, revalidatable: baseMatches && canRevalidate(job, plan.length, manifestCount),
+      revalidating: job.error_code === RECOVERY, revalidatable: baseMatches && canRevalidate(job, plan, manifestCount),
       manifestCompleted: Math.min(manifestCount, Math.max(0, nextStep - plan.length)), manifestTotal: manifestCount, checkpointWarnings,
       stage, seed: seeding?.dataset_id === job.dataset_id ? seed : null, nextStep,
       updatedAt: job.updated_at.toISOString(), attempts: Number(job.attempts), fence: Number(job.fence),
@@ -323,7 +331,7 @@ export async function processTmtCandidateDelivery(pool: Pool, id: string, source
     const candidateReader = (tx: PoolConnection) => layout ? effectiveCandidateReader(tx, id, layout.baseRootId) : tx;
     const checkpoint = plan[step];
     const recovering = claim.error_code === RECOVERY;
-    if (recovering && (step < plan.length || !checkpointsComplete(claim, plan.length))) throw new Error("TMT_CANDIDATE_INCOMPLETE");
+    if (recovering && (step < plan.length || !checkpointsComplete(claim, plan))) throw new Error("TMT_CANDIDATE_INCOMPLETE");
     if (!Number(claim.seed_complete)) {
       await withFence(async (tx) => {
         const done = await seedTmtDatasetBatch(tx, claim.base_dataset_id, id);
@@ -331,8 +339,25 @@ export async function processTmtCandidateDelivery(pool: Pool, id: string, source
       });
       continued = true;
     } else if (checkpoint) {
-      const rows = await source.fetch(checkpoint.endpoint, checkpoint.window);
+      const fetched = await source.fetch(checkpoint.endpoint, checkpoint.window).then(
+        (rows) => ({ rows }),
+        (error: unknown) => {
+          if (checkpoint.endpoint !== "imagelist" || !isTransientTmtError(error) || claim.attempts < MAX_STEP_ATTEMPTS
+            || (error instanceof RemoteResponseError && error.stage !== "/imagelist")) throw error;
+          return { failure: errorCode(error) };
+        },
+      );
       await withFence(async (tx) => {
+        if ("failure" in fetched) {
+          await tx.execute(
+            `UPDATE tmt_candidate_jobs SET status='queued',next_step=next_step+1,attempts=0,error_code=NULL,warnings_count=warnings_count+1,
+             checkpoint_results=JSON_ARRAY_APPEND(checkpoint_results,'$',CAST(? AS JSON)) WHERE dataset_id=?`,
+            [JSON.stringify({ ...checkpoint, status: "optional_failed", coverage: "incomplete", errorCode: fetched.failure,
+              received: 0, written: 0, warnings: 1, attempts: claim.attempts }), id],
+          );
+          return;
+        }
+        const { rows } = fetched;
         const result = await new TmtSyncRepository(pool).persistCandidateRows(tx, id, {
           runId: id, endpoint: checkpoint.endpoint, window: checkpoint.window, rows, version: claim.version, syncedAt: new Date(),
         }, layout);
@@ -368,7 +393,7 @@ export async function processTmtCandidateDelivery(pool: Pool, id: string, source
       if (await source.version() !== claim.version) throw new Error("TMT_VERSION_DRIFT");
       await withFence(async (tx) => {
         const [dataset] = await tx.execute<RowDataPacket[]>("SELECT id FROM standard_datasets WHERE id=? AND source='TMT' AND state='writing' FOR UPDATE", [id]);
-        if (dataset.length !== 1 || !checkpointsComplete(claim, plan.length)
+        if (dataset.length !== 1 || !checkpointsComplete(claim, plan)
           || step !== plan.length + tables.length) throw new Error("TMT_CANDIDATE_INCOMPLETE");
         const report = await checkCandidateInvariants(candidateReader(tx), id, layout?.baseRootId ?? (claim.mode === "incremental" ? claim.base_dataset_id : undefined));
         const hash = aggregateManifest(await storedCandidateManifests(tx, id, tables));
