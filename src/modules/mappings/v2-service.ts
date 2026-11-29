@@ -9,6 +9,7 @@ import { decideUpdateFlagWithSnapshot } from "./update-flag";
 import { lockStandardDatasetSelection } from "@/modules/standards/dataset-selection";
 import { TMT_GENERATION_CHANGED } from "@/modules/tmt/generation";
 import { independentTmtDatasetsEnabled, tmtAtomicPublicationEnabled } from "@/modules/tmt/feature";
+import type { ReviewSnapshot } from "./review-batch-contract";
 
 export interface SaveV2MappingInput {
   facilityId: string;
@@ -22,6 +23,7 @@ export interface SaveV2MappingInput {
   notes?: string | null;
   confirmReview?: boolean;
   expectedGeneration?: string;
+  expectedReview?: ReviewSnapshot;
 }
 
 function today(): string {
@@ -38,6 +40,9 @@ export async function saveV2Mapping(input: SaveV2MappingInput): Promise<{
   reviewConfirmed: boolean;
   reviewNoop: boolean;
 }> {
+  const confirmOnly = Boolean(input.confirmReview && input.productCat === undefined && input.specPrep === undefined && input.notes === undefined);
+  const expectedReview = input.expectedReview;
+  if (expectedReview && !confirmOnly) throw new MappingV2RuleError("MAPPING_REVIEW_CHANGED", "คำขอยืนยันต้องไม่แก้ไขผลจับคู่");
   const [drug] = await db
     .select()
     .from(sourceDrugs)
@@ -60,38 +65,53 @@ export async function saveV2Mapping(input: SaveV2MappingInput): Promise<{
       && (input.expectedGeneration || tmtAtomicPublicationEnabled()) && (!input.expectedGeneration || release?.releaseId !== input.expectedGeneration)) {
       throw new MappingV2RuleError("STANDARD_DATASET_CHANGED", TMT_GENERATION_CHANGED);
     }
+    if (expectedReview) {
+      const [currentDrug] = await tx.select({ drugtype: sourceDrugs.drugtype, drugcode: sourceDrugs.drugcode })
+        .from(sourceDrugs).where(and(eq(sourceDrugs.id, drug.id), eq(sourceDrugs.facilityId, input.facilityId), eq(sourceDrugs.active, 1)))
+        .limit(1).for("update");
+      if (currentDrug?.drugtype !== drug.drugtype || currentDrug?.drugcode !== drug.drugcode) {
+        throw new MappingV2RuleError("MAPPING_REVIEW_CHANGED", "รายการยาเปลี่ยนแล้ว กรุณาตรวจสอบอีกครั้ง");
+      }
+    }
     const standard = await requireEligibleMappingV2Standard({
       source: input.standardSource, code: input.standardCode, level: input.standardLevel, productCat,
     }, release, tx);
-    const [snapshot] = await tx
+    const snapshotQuery = tx
       .select({ id: drugCatalogImports.id })
       .from(drugCatalogImports)
       .where(eq(drugCatalogImports.facilityId, input.facilityId))
       .orderBy(desc(drugCatalogImports.createdAt))
       .limit(1);
-    const [catalogRow] = snapshot
-      ? await tx
+    const [snapshot] = await (expectedReview ? snapshotQuery.for("update") : snapshotQuery);
+    const catalogQuery = snapshot
+      ? tx
           .select({ tmtid: drugCatalogRows.tmtid, ndc24: drugCatalogRows.ndc24 })
           .from(drugCatalogRows)
           .where(and(eq(drugCatalogRows.facilityId, input.facilityId), eq(drugCatalogRows.importId, snapshot.id), eq(drugCatalogRows.hospdrugcode, drug.drugcode)))
           .limit(1)
-      : [];
+      : null;
+    const [catalogRow] = catalogQuery ? await (expectedReview ? catalogQuery.for("update") : catalogQuery) : [];
     const [catalogHistory] = await tx
       .select({ id: drugCatalogRows.id })
       .from(drugCatalogRows)
       .where(and(eq(drugCatalogRows.facilityId, input.facilityId), eq(drugCatalogRows.hospdrugcode, drug.drugcode)))
       .limit(1);
     const [existing] = await tx
-      .select({ id: drugMappings.id, standardSource: drugMappings.standardSource, standardCode: drugMappings.standardCode, standardLevel: drugMappings.standardLevel })
+      .select({ id: drugMappings.id, source: drugMappings.source, standardSource: drugMappings.standardSource, standardCode: drugMappings.standardCode, standardLevel: drugMappings.standardLevel, productCat: drugMappings.productCat, updatedAt: drugMappings.updatedAt })
       .from(drugMappings)
       .where(and(eq(drugMappings.facilityId, input.facilityId), eq(drugMappings.sourceDrugId, drug.id)))
       .limit(1)
       .for("update");
     const sameIdentity =
       existing?.standardSource === standard.source && existing.standardCode === standard.code && existing.standardLevel === standard.level;
-    const confirmOnly = Boolean(input.confirmReview && input.productCat === undefined && input.specPrep === undefined && input.notes === undefined);
     if (confirmOnly && !sameIdentity) {
       throw new MappingV2RuleError("MAPPING_REVIEW_CHANGED", "รายการจับคู่เปลี่ยนแล้ว กรุณาตรวจสอบอีกครั้งก่อนยืนยัน");
+    }
+    if (expectedReview && (!existing || existing.id !== expectedReview.mappingId
+      || existing.updatedAt.toISOString() !== expectedReview.mappingUpdatedAt || existing.productCat !== productCat
+      || Boolean(catalogRow) !== expectedReview.catalogPresent
+      || (catalogRow?.tmtid ?? null) !== expectedReview.catalogTmtid)) {
+      throw new MappingV2RuleError("MAPPING_REVIEW_CHANGED", "รายการจับคู่หรือ Drug Catalog เปลี่ยนแล้ว กรุณาตรวจสอบอีกครั้ง");
     }
     const mappingId = existing?.id ?? randomUUID();
     const updateFlag = decideUpdateFlagWithSnapshot(Boolean(snapshot), Boolean(catalogRow));
@@ -137,11 +157,11 @@ export async function saveV2Mapping(input: SaveV2MappingInput): Promise<{
       });
     }
 
-    const [saved] = await tx
+    const saved = expectedReview ? existing : (await tx
       .select({ id: drugMappings.id, source: drugMappings.source, standardCode: drugMappings.standardCode, standardSource: drugMappings.standardSource, standardLevel: drugMappings.standardLevel, updatedAt: drugMappings.updatedAt })
       .from(drugMappings)
       .where(and(eq(drugMappings.id, mappingId), eq(drugMappings.facilityId, input.facilityId)))
-      .limit(1);
+      .limit(1))[0];
     if (!saved) throw new MappingV2RuleError("MAPPING_NOT_FOUND", "ไม่พบผลจับคู่หลังบันทึก");
 
     let reviewConfirmed = false;
@@ -159,12 +179,15 @@ export async function saveV2Mapping(input: SaveV2MappingInput): Promise<{
         .select({ mappingUpdatedAt: mappingReviewAcknowledgements.mappingUpdatedAt, catalogPresent: mappingReviewAcknowledgements.catalogPresent, catalogTmtid: mappingReviewAcknowledgements.catalogTmtid })
         .from(mappingReviewAcknowledgements)
         .where(and(eq(mappingReviewAcknowledgements.facilityId, input.facilityId), eq(mappingReviewAcknowledgements.mappingId, mappingId)))
-        .limit(1);
+        .limit(1)
+        .for("update");
       const sameState =
         ack?.mappingUpdatedAt.getTime() === saved.updatedAt.getTime() &&
         ack.catalogPresent === Boolean(catalogRow) &&
         ack.catalogTmtid === (catalogRow?.tmtid ?? null);
       if (sameState) {
+        reviewNoop = true;
+      } else if (expectedReview && lifecycle.status !== "needs_review") {
         reviewNoop = true;
       } else {
         await tx

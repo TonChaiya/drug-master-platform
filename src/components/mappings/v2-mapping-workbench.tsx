@@ -16,6 +16,7 @@ import { TMT_GENERATION_HEADER } from "@/modules/tmt/generation";
 import type { TmtConceptDetail } from "@/modules/tmt/detail";
 import type { TmtSearchResult } from "@/modules/tmt/browser";
 import type { V2WorklistRow } from "@/modules/mappings/v2-worklist";
+import { REVIEW_BATCH_LIMIT, type ReviewBatchItem, type ReviewBatchResult } from "@/modules/mappings/review-batch-contract";
 
 type Worklist = { rows: V2WorklistRow[]; total: number; page: number; pageSize: number; pageCount: number; generation?: string };
 type LifecycleFilter = "all" | "pending" | "needs_review" | "mapped";
@@ -121,6 +122,8 @@ export function V2MappingWorkbench({ reconcileAvailable }: { reconcileAvailable:
   const [failed, setFailed] = useState(false);
   const [selected, setSelected] = useState<V2WorklistRow | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [reviewSelection, setReviewSelection] = useState<Record<string, ReviewBatchItem>>({});
+  const [reviewResult, setReviewResult] = useState<ReviewBatchResult | null>(null);
   const [standardFilters, setStandardFilters] = useState<StandardFilterState>(EMPTY_STANDARD_FILTERS);
   const [standardSearchStatus, setStandardSearchStatus] = useState<StandardSearchStatus>("idle");
   const [candidateGeneration, setCandidateGeneration] = useState<string>();
@@ -146,6 +149,7 @@ export function V2MappingWorkbench({ reconcileAvailable }: { reconcileAvailable:
       if (!response.ok || !payload.ok) throw new Error(payload.message ?? "โหลดรายการยาไม่สำเร็จ");
       if (requestId !== requestIdRef.current) return;
       setFailed(false);
+      if (page > (payload.pageCount ?? 1)) setPage(payload.pageCount ?? 1);
       setWorklist({ rows: payload.rows ?? [], total: payload.total ?? 0, page: payload.page ?? 1, pageSize: payload.pageSize ?? 30, pageCount: payload.pageCount ?? 1, generation: payload.generation });
     } catch (error) {
       if (requestId === requestIdRef.current) {
@@ -231,7 +235,7 @@ export function V2MappingWorkbench({ reconcileAvailable }: { reconcileAvailable:
       const payload = (await response.json()) as { ok?: boolean; message?: string; updateFlag?: string; reviewNoop?: boolean };
       if (!response.ok || !payload.ok) throw new Error(payload.message ?? "บันทึกการจับคู่ไม่สำเร็จ");
       push("ok", confirmReview ? (payload.reviewNoop ? "รายการนี้ได้รับการยืนยันไว้แล้ว" : `ตรวจสอบและยืนยัน ${row.drugcode} แล้ว`) : `บันทึก ${row.drugcode} → ${code} แล้ว (UPDATEFLAG ${payload.updateFlag ?? "—"})`);
-      setSelected(null); await load();
+      setSelected(null); setReviewSelection({}); await load();
     } catch (error) { push("error", error instanceof Error ? error.message : "บันทึกการจับคู่ไม่สำเร็จ"); }
     finally { setBusy(null); }
   }
@@ -242,24 +246,96 @@ export function V2MappingWorkbench({ reconcileAvailable }: { reconcileAvailable:
       const payload = (await response.json()) as { ok?: boolean; message?: string; created?: number; updated?: number; needsReview?: number; skippedNoStandard?: number; skippedTypeMismatch?: number };
       if (!response.ok || !payload.ok) throw new Error(payload.message ?? "จับคู่อัตโนมัติไม่สำเร็จ");
       push("ok", `สร้าง ${payload.created?.toLocaleString("th-TH")} · อัปเดต ${payload.updated?.toLocaleString("th-TH")} · ต้องตรวจสอบ ${payload.needsReview?.toLocaleString("th-TH")} · ไม่พบมาตรฐาน ${payload.skippedNoStandard?.toLocaleString("th-TH")} · ชนิดไม่ตรง ${payload.skippedTypeMismatch?.toLocaleString("th-TH")}`);
+      setReviewSelection({});
       await load();
     } catch (error) { push("error", error instanceof Error ? error.message : "จับคู่อัตโนมัติไม่สำเร็จ"); }
     finally { setBusy(null); }
   }
-  function resetFilters() { setQuery(""); setStatus("pending"); setDrugType("all"); setPage(1); }
+  function changeWorklistFilters() {
+    requestIdRef.current += 1;
+    setLoading(true);
+    setReviewSelection({});
+    setReviewResult(null);
+    setPage(1);
+  }
+  function resetFilters() { changeWorklistFilters(); setQuery(""); setStatus("pending"); setDrugType("all"); }
+
+  function selectReviewRows(rows: V2WorklistRow[], checked: boolean) {
+    const next = { ...reviewSelection };
+    for (const row of rows) {
+      if (!checked) delete next[row.sourceDrugId];
+      else next[row.sourceDrugId] ??= {
+        sourceDrugId: row.sourceDrugId, review: row.review ?? null,
+        ...(row.review?.standardSource === "TMT" && worklist.generation ? { generation: worklist.generation } : {}),
+      };
+    }
+    if (Object.keys(next).length > REVIEW_BATCH_LIMIT) {
+      push("error", `ยืนยันได้ครั้งละไม่เกิน ${REVIEW_BATCH_LIMIT} รายการ`);
+      return;
+    }
+    setReviewSelection(next);
+  }
+
+  async function acknowledgeReviews(allMatching: boolean) {
+    setBusy("review-batch");
+    try {
+      const send = (data: object) => fetch("/api/v1/mappings/v2/review", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+      });
+      let items = Object.values(reviewSelection);
+      if (allMatching) {
+        const response = await send({ action: "preview", query: query.trim(), drugType });
+        const payload = await response.json() as { ok?: boolean; total: number; items: ReviewBatchItem[]; message?: string };
+        if (!response.ok || !payload.ok) throw new Error(payload.message ?? "โหลดรายการที่จะยืนยันไม่สำเร็จ");
+        if (payload.total > REVIEW_BATCH_LIMIT) {
+          throw new Error(`พบ ${payload.total.toLocaleString("th-TH")} รายการ ยืนยันได้ครั้งละไม่เกิน ${REVIEW_BATCH_LIMIT} รายการ กรุณากรองเพิ่มหรือเลือกบางรายการ`);
+        }
+        items = payload.items;
+      }
+      if (items.length === 0) {
+        await load();
+        return;
+      }
+      const scope = allMatching ? "ทุกหน้าที่ตรงตัวกรอง" : "ที่เลือก";
+      if (!window.confirm(`ยืนยันว่าตรวจสอบแล้ว ${items.length.toLocaleString("th-TH")} รายการ${scope}? ระบบจะข้ามรายการที่เปลี่ยนหรือยืนยันไม่ได้`)) return;
+      setReviewResult(null);
+      const response = await send({ action: "confirm", items });
+      const payload = await response.json() as { ok?: boolean; message?: string } & ReviewBatchResult;
+      if (!response.ok || !payload.ok) throw new Error(payload.message ?? "ยืนยันหลายรายการไม่สำเร็จ");
+      setReviewResult({ confirmed: payload.confirmed, skipped: payload.skipped, failed: payload.failed });
+      setReviewSelection({});
+      setSelected(null);
+      await load();
+    } catch (error) {
+      push("error", error instanceof Error ? error.message : "ยืนยันหลายรายการไม่สำเร็จ");
+    } finally { setBusy(null); }
+  }
 
   const filtered = Boolean(query.trim()) || status !== "pending" || drugType !== "all";
+  const reviewRows = status === "needs_review" ? worklist.rows.filter((row) => row.status === "needs_review") : [];
+  const allPageSelected = reviewRows.length > 0 && reviewRows.every((row) => reviewSelection[row.sourceDrugId]);
+  const selectedCount = Object.keys(reviewSelection).length;
+  const reviewBlocked = busy !== null || loading || failed;
   return <div className="space-y-3.5">
-    <Card><CardBody><FilterBar actions={<><Button size="sm" icon={<IconClose size={13} />} disabled={!filtered} onClick={resetFilters}>ล้างตัวกรอง</Button>{reconcileAvailable ? <Button size="sm" variant="primary" icon={<IconRefresh size={13} />} loading={busy === "reconcile"} disabled={busy !== null} onClick={() => void reconcile()}>จับคู่อัตโนมัติจาก Drug Catalog</Button> : <span className="type-help max-w-52">จับคู่อัตโนมัติยังไม่พร้อม — ยังจับคู่ด้วยตนเองได้</span>}</>}>
-      <Field label="ค้นหารายการยา" htmlFor="mapping-v2-worklist-query" className="min-w-52 flex-1"><SearchInput id="mapping-v2-worklist-query" placeholder="รหัสยา หรือชื่อยา" value={query} autoComplete="off" onChange={(event) => { setPage(1); setQuery(event.target.value); }} /></Field>
-      <Field label="สถานะ" htmlFor="mapping-v2-worklist-status"><SelectInput id="mapping-v2-worklist-status" className="w-32" value={status} onChange={(event) => { setPage(1); setStatus(event.target.value as LifecycleFilter); }}><option value="pending">คงค้าง</option><option value="needs_review">ต้องตรวจสอบ</option><option value="mapped">จับคู่แล้ว</option><option value="all">ทั้งหมด</option></SelectInput></Field>
-      <Field label="ประเภท" htmlFor="mapping-v2-worklist-type"><SelectInput id="mapping-v2-worklist-type" className="w-32" value={drugType} onChange={(event) => { setPage(1); setDrugType(event.target.value as DrugTypeFilter); }}><option value="all">ทั้งหมด</option><option value="01">01 · TMT</option><option value="10">10 · TTMT</option></SelectInput></Field>
+    <Card><CardBody><FilterBar actions={<><Button size="sm" icon={<IconClose size={13} />} disabled={!filtered || busy === "review-batch"} onClick={resetFilters}>ล้างตัวกรอง</Button>{reconcileAvailable ? <Button size="sm" variant="primary" icon={<IconRefresh size={13} />} loading={busy === "reconcile"} disabled={busy !== null} onClick={() => void reconcile()}>จับคู่อัตโนมัติจาก Drug Catalog</Button> : <span className="type-help max-w-52">จับคู่อัตโนมัติยังไม่พร้อม — ยังจับคู่ด้วยตนเองได้</span>}</>}>
+      <Field label="ค้นหารายการยา" htmlFor="mapping-v2-worklist-query" className="min-w-52 flex-1"><SearchInput id="mapping-v2-worklist-query" placeholder="รหัสยา หรือชื่อยา" value={query} autoComplete="off" disabled={busy === "review-batch"} onChange={(event) => { changeWorklistFilters(); setQuery(event.target.value); }} /></Field>
+      <Field label="สถานะ" htmlFor="mapping-v2-worklist-status"><SelectInput id="mapping-v2-worklist-status" className="w-32" value={status} disabled={busy === "review-batch"} onChange={(event) => { changeWorklistFilters(); setStatus(event.target.value as LifecycleFilter); }}><option value="pending">คงค้าง</option><option value="needs_review">ต้องตรวจสอบ</option><option value="mapped">จับคู่แล้ว</option><option value="all">ทั้งหมด</option></SelectInput></Field>
+      <Field label="ประเภท" htmlFor="mapping-v2-worklist-type"><SelectInput id="mapping-v2-worklist-type" className="w-32" value={drugType} disabled={busy === "review-batch"} onChange={(event) => { changeWorklistFilters(); setDrugType(event.target.value as DrugTypeFilter); }}><option value="all">ทั้งหมด</option><option value="01">01 · TMT</option><option value="10">10 · TTMT</option></SelectInput></Field>
     </FilterBar></CardBody></Card>
     <Card><CardHeader title="รายการยาจาก JHCIS" description="ค้นหา กรอง และจับคู่ด้วยมาตรฐาน TMT/TTMT ตามชนิดยา" actions={<span className="type-caption tabular-nums" role="status" aria-live="polite">{loading ? "กำลังโหลด…" : `${worklist.total.toLocaleString("th-TH")} รายการ`}</span>} /><CardBody flush className="pt-3">
+      {status === "needs_review" ? <div className="space-y-2 border-b border-border px-3 pb-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" disabled={reviewBlocked || !reviewRows.length} onClick={() => selectReviewRows(reviewRows, !allPageSelected)}>{allPageSelected ? "ยกเลิกเลือกหน้านี้" : "เลือกหน้านี้"}</Button>
+          <Button size="sm" disabled={reviewBlocked || selectedCount === 0} variant="primary" onClick={() => void acknowledgeReviews(false)}>ยืนยันที่เลือก ({selectedCount})</Button>
+          <Button size="sm" disabled={reviewBlocked || worklist.total === 0} loading={busy === "review-batch"} onClick={() => void acknowledgeReviews(true)}>ยืนยันทุกหน้าที่ตรงตัวกรอง</Button>
+          {selectedCount > 0 ? <Button size="sm" variant="ghost" disabled={reviewBlocked} onClick={() => setReviewSelection({})}>ล้างรายการที่เลือก</Button> : null}
+        </div>
+        {reviewResult ? <p className="type-caption tabular-nums" role="status">ยืนยันแล้ว {reviewResult.confirmed} · ข้าม {reviewResult.skipped} · ไม่สำเร็จ {reviewResult.failed}</p> : null}
+      </div> : null}
       {failed ? <ErrorState title="โหลดรายการยาไม่สำเร็จ" description="ระบบดึงรายการยาจากฐานข้อมูลไม่ได้ในขณะนี้ ตัวกรองที่เลือกไว้ยังคงอยู่" onRetry={() => void load()} /> : <TableScroll className="[container-type:inline-size]"><Table><thead><tr><th>รหัสยา JHCIS</th><th>ชื่อยาใน JHCIS</th><th>ชนิด</th><th>มาตรฐานปัจจุบัน</th><th>แหล่ง / ระดับ</th><th>FLAG</th><th>สถานะ</th><th className="w-0">การทำงาน</th></tr></thead>
         {loading && worklist.rows.length === 0 ? <TableSkeleton rows={8} columns={COLUMNS} /> : <tbody>{worklist.rows.length === 0 ? <TableMessage colSpan={COLUMNS}><EmptyState compact icon={filtered ? <IconSearch size={18} /> : <IconPill size={18} />} title={filtered ? "ไม่พบรายการตามตัวกรองนี้" : "ยังไม่มีรายการยาที่คงค้าง"} description={filtered ? "ลองลดเงื่อนไขลง หรือเปลี่ยนสถานะเป็น “ทั้งหมด”" : "รายการยาจะปรากฏหลัง Agent ดึงข้อมูลจาก JHCIS"} action={filtered ? <Button size="sm" icon={<IconClose size={13} />} onClick={resetFilters}>ล้างตัวกรอง</Button> : null} /></TableMessage> : worklist.rows.map((row) => {
           const open = selected?.sourceDrugId === row.sourceDrugId;
-          return <Fragment key={row.sourceDrugId}><tr className={open ? "row-selected" : undefined}><td className="cell-code">{row.drugcode}</td><td className="max-w-56"><div className="font-medium">{row.drugname ?? row.drugnamethai ?? "—"}</div>{row.druggenericname ? <div className="type-help">{row.druggenericname}</div> : null}</td><td><Badge>{row.drugtype === "10" ? "10 · TTMT" : "01 · TMT"}</Badge></td><td className="max-w-72"><MappedStandardSummary row={row} /></td><td>{row.standardSource ? <div className="flex flex-wrap gap-1"><Badge tone={row.standardSource === "TMT" ? "info" : "success"}>{row.standardSource}</Badge><Badge>{row.standardLevel?.toUpperCase()}</Badge></div> : <span className="type-caption">—</span>}</td><td>{row.updateFlag ? <Badge>{row.updateFlag}</Badge> : <span className="type-caption">—</span>}</td><td className="max-w-56"><Badge tone={statusTone(row.status)} dot>{statusLabel(row.status)}</Badge>{row.statusReason ? <div className="type-help mt-1">{row.statusReason}</div> : null}</td><td><Button size="sm" variant={open ? "secondary" : row.standardCode ? "ghost" : "outline"} icon={open ? <IconClose size={13} /> : <IconLink size={13} />} disabled={busy !== null && busy !== row.sourceDrugId} loading={busy === row.sourceDrugId} onClick={() => openChooser(row)}>{open ? "ปิด" : row.standardCode ? "แก้ไข" : "จับคู่"}</Button></td></tr>
+          return <Fragment key={row.sourceDrugId}><tr className={open ? "row-selected" : undefined}><td className="cell-code"><div className="flex items-center gap-2">{status === "needs_review" && row.status === "needs_review" ? <input type="checkbox" className="size-5 shrink-0 accent-primary-600" aria-label={`เลือกรายการ ${row.drugcode}`} checked={Boolean(reviewSelection[row.sourceDrugId])} disabled={reviewBlocked} onChange={(event) => selectReviewRows([row], event.target.checked)} /> : null}{row.drugcode}</div></td><td className="max-w-56"><div className="font-medium">{row.drugname ?? row.drugnamethai ?? "—"}</div>{row.druggenericname ? <div className="type-help">{row.druggenericname}</div> : null}</td><td><Badge>{row.drugtype === "10" ? "10 · TTMT" : "01 · TMT"}</Badge></td><td className="max-w-72"><MappedStandardSummary row={row} /></td><td>{row.standardSource ? <div className="flex flex-wrap gap-1"><Badge tone={row.standardSource === "TMT" ? "info" : "success"}>{row.standardSource}</Badge><Badge>{row.standardLevel?.toUpperCase()}</Badge></div> : <span className="type-caption">—</span>}</td><td>{row.updateFlag ? <Badge>{row.updateFlag}</Badge> : <span className="type-caption">—</span>}</td><td className="max-w-56"><Badge tone={statusTone(row.status)} dot>{statusLabel(row.status)}</Badge>{row.statusReason ? <div className="type-help mt-1">{row.statusReason}</div> : null}</td><td><Button size="sm" variant={open ? "secondary" : row.standardCode ? "ghost" : "outline"} icon={open ? <IconClose size={13} /> : <IconLink size={13} />} disabled={busy !== null && busy !== row.sourceDrugId} loading={busy === row.sourceDrugId} onClick={() => openChooser(row)}>{open ? "ปิด" : row.standardCode ? "แก้ไข" : "จับคู่"}</Button></td></tr>
             {open ? <tr className="hover:bg-transparent"><td colSpan={COLUMNS} className="border-b-0 bg-primary-50/40 p-0"><div ref={chooserRef} className="w-full border-y border-primary-200 bg-surface px-3 py-3 sticky left-0 max-w-[100cqw]"><div className="mx-auto w-full max-w-7xl"><div className="flex flex-wrap items-start justify-between gap-2"><div className="flex min-w-0 items-start gap-2.5"><span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-50 text-primary-700"><IconLink size={18} /></span><div className="min-w-0"><h3 className="type-card-title">เลือกมาตรฐานให้ <span className="cell-code">{row.drugcode}</span> — {row.drugname ?? row.drugnamethai ?? ""}</h3><p className="type-help mt-0.5">จับคู่รายการยา JHCIS กับมาตรฐาน {row.drugtype === "10" ? "TTMT" : "TMT"} ที่เหมาะสม</p></div></div><Button size="sm" icon={<IconClose size={13} />} onClick={() => setSelected(null)}>ปิด</Button></div>
               <MappingComparisonContext row={row} />
               {row.status === "needs_review" && row.standardSource && row.standardCode && row.standardLevel ? <Alert tone="warning" className="mt-3" title="รายการนี้ต้องยืนยันหลังตรวจสอบ"><div className="flex flex-wrap items-center justify-between gap-2"><span>{row.statusReason}</span><Button size="sm" variant="primary" disabled={busy !== null} loading={busy === row.sourceDrugId} onClick={() => void save(row, row.standardSource!, row.standardCode!, row.standardLevel!, true)}>บันทึกและยืนยันว่าตรวจสอบแล้ว</Button></div></Alert> : null}
@@ -300,6 +376,6 @@ export function V2MappingWorkbench({ reconcileAvailable }: { reconcileAvailable:
               })}</CandidateResultsPanel>)}
             </div></div></td></tr> : null}</Fragment>;
         })}</tbody>}</Table></TableScroll>}
-    </CardBody><Pagination page={worklist.page} pageCount={worklist.pageCount} total={worklist.total} disabled={loading} onPageChange={setPage} /></Card>
+    </CardBody><Pagination page={worklist.page} pageCount={worklist.pageCount} total={worklist.total} disabled={loading || busy === "review-batch"} onPageChange={setPage} /></Card>
   </div>;
 }

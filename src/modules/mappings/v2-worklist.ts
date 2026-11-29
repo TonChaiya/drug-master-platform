@@ -13,6 +13,7 @@ import { loadMappedStandardsV2, mappingV2IdentityKey, mappingV2IdentityForDrug }
 import { withTmtConsumerRead } from "@/modules/tmt/consumer-read";
 import { tmtAtomicPublicationEnabled } from "@/modules/tmt/feature";
 import { readStandardDatasetSelection, type StandardDatasetSelection } from "@/modules/standards/dataset-selection";
+import type { ReviewSnapshot } from "./review-batch-contract";
 
 export type V2WorklistStatusFilter = "all" | "mapped" | "pending" | "needs_review";
 export type V2WorklistDrugTypeFilter = "all" | "01" | "10";
@@ -39,6 +40,7 @@ export interface V2WorklistRow {
   standardTradeName: string | null;
   standardManufacturer: string | null;
   standardEligible: boolean | null;
+  review?: ReviewSnapshot;
 }
 
 export interface V2WorklistResult {
@@ -200,6 +202,17 @@ export async function mappingWorklistV2(options: {
         ? { mappingUpdatedAt: row.acknowledgedMappingUpdatedAt, catalogPresent: row.acknowledgedCatalogPresent, catalogTmtid: row.acknowledgedCatalogTmtid }
         : null,
     });
+    const review: ReviewSnapshot | undefined =
+      lifecycle.status === "needs_review" && standard?.eligible && row.mappingId && row.mappingUpdatedAt && row.standardCode && identity
+        ? {
+            ...(identity.source === "TMT" ? { standardSource: "TMT", standardLevel: "tpu" } : { standardSource: "TTMT", standardLevel: "product" }),
+            standardCode: row.standardCode,
+            mappingId: row.mappingId,
+            mappingUpdatedAt: row.mappingUpdatedAt.toISOString(),
+            catalogPresent: Boolean(row.latestCatalogRowId),
+            catalogTmtid: row.latestCatalogTmtid,
+          }
+        : undefined;
     return {
       sourceDrugId: row.sourceDrugId,
       drugcode: row.drugcode,
@@ -222,6 +235,7 @@ export async function mappingWorklistV2(options: {
       standardTradeName: standard?.tradeName ?? null,
       standardManufacturer: standard?.manufacturer ?? null,
       standardEligible: row.mappingId ? standard?.eligible ?? false : null,
+      ...(review ? { review } : {}),
     } satisfies V2WorklistRow;
   });
   const total = Number(counted?.total ?? 0);

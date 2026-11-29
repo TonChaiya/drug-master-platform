@@ -5,6 +5,8 @@
 
 ## Current Production
 
+- v0.8.36 adds confirm-only bulk acknowledgement to the canonical Needs Review worklist. Selection and filtered preview span pages, with a limit of 100 records per confirmation. Current revision, catalog state, eligibility and facility scope are rechecked per record. The worklist reports confirmed, skipped and failed records and keeps the existing single-item action.
+
 - v0.8.35 opens TMT details directly below the selected Standards search result on narrow layouts, with a close action that returns focus to the result. Wide layouts keep the side-by-side panel.
 
 - v0.8.34 automatically loads thumbnails one at a time after the user opens the TMT photo gallery. A failed thumbnail leaves the remaining images in the queue and can be retried individually. Previews and originals remain on demand.

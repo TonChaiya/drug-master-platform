@@ -56,6 +56,7 @@ TMT และ TTMT เป็นคนละ namespace/identity; candidate pool �
 - ยา inactive ที่หายจาก snapshot ล่าสุดเก็บ history ไว้และไม่ขึ้น worklist
 - ห้ามลบ snapshot, mapping หรือ history เดิมอัตโนมัติจากการ reconcile
 - ผู้ใช้ยืนยัน `needs_review` ได้เฉพาะ state ที่ตรวจจริง โดยผูกกับ `drugMappings.updatedAt` และสถานะ present/TMT ของ catalog ล่าสุด; เมื่อ mapping หรือ state ที่เกี่ยวข้องเปลี่ยน acknowledgement เดิมจะ stale และกลับเป็น `needs_review`. คำขอยืนยันอย่างเดียวที่ส่ง identity เก่าต้องถูกปฏิเสธโดยไม่เขียนทับ mapping.
+- หน้า `/mappings` ยืนยันหลายรายการในตัวกรอง “ต้องตรวจสอบ” ได้ครั้งละไม่เกิน 100 รายการ เลือกทีละแถว เลือกหน้านี้ หรือเลือกทุกหน้าที่ตรงตัวกรองได้ ระบบแสดงจำนวนก่อนยืนยัน ตรวจสถานบริการ รุ่น mapping สถานะ Catalog และ eligibility ซ้ำ บันทึก audit ต่อรายการที่ยืนยันสำเร็จ และแจ้งจำนวนที่ยืนยัน ข้าม หรือไม่สำเร็จ การยืนยันไม่เปลี่ยนรหัสที่จับคู่
 - การบันทึก mapping ปกติไม่ยืนยัน review อัตโนมัติ และ confirm-only ห้ามเปลี่ยน version ของ mapping
 
 ## 4. PRODUCTCAT และ SPECPREP
