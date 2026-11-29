@@ -5,6 +5,8 @@
 
 ## Current Production
 
+- v0.8.34 automatically loads thumbnails one at a time after the user opens the TMT photo gallery. A failed thumbnail leaves the remaining images in the queue and can be retried individually. Previews and originals remain on demand.
+
 - v0.8.33 addresses oversized TMT image galleries. Upstream returned 27,512,326 bytes for TPU `108504`, exceeding the previous 16 MiB input cap before image parsing. The gallery returns references and loads each selected photo separately. The on-demand path preserves original images when safe and offers a bounded preview otherwise.
 
 - Stage 06 switched [Production](https://drug-master-platform.vercel.app) on 2026-11-29 to v0.8.32, app commit `d3db3b96dd911db365dbefff345fcc1c10f4f319`, Vercel deployment `dpl_429vUH6Xs2xFfeNomYenFjjFv1B1`. The active database is TiDB Cloud `drug-master-production / drug_master_platform`, journal through `0022`.
