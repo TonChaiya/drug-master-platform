@@ -1,6 +1,6 @@
 # TMT Architecture Replacement Plan
 
-**Approved direction:** 2026-11-28 · **Status (2026-11-29):** [Stage 00 audit](TMT_ARCHITECTURE_DEPENDENCY_AUDIT.md) recorded. Stage 01 is complete on the replacement branch at application v0.8.25. Stages 02–07 have not started.
+**Approved direction:** 2026-11-28 · **Status (2026-11-29):** [Stage 00 audit](TMT_ARCHITECTURE_DEPENDENCY_AUDIT.md) recorded. Stage 01 is complete on the replacement branch at application v0.8.25. [Stage 02 design and evidence](TMT_CANONICAL_DATABASE_DESIGN.md) are complete for owner review and recommend bounded atomic delta. Stages 03–07 have not started.
 
 Use [PROJECT_STATUS.md](PROJECT_STATUS.md) for Production checkpoints, [SPEC.md](SPEC.md#8-tmt-api) for business contracts, and [OPERATIONS.md](OPERATIONS.md) for the current runbook. This plan establishes future TMT requirements. The [completed six-phase roadmap](UNIFIED_SYSTEM_IMPROVEMENT_PLAN.md) and its accepted limitations remain closed.
 
@@ -61,6 +61,8 @@ Keep this PDF local. Its authentication example contains literal credential valu
 
 Stage entry requires the previous stage's evidence to be reviewed and recorded. Report blocked criteria explicitly and keep the working Production path in place. Roadmap approval does not authorize Production changes.
 
+Stages 02–05 are local-first. Use the Laragon MySQL 8.4.3 architecture development database or an ownership-scoped synthetic fixture. Keep existing Laragon ports unchanged and use a separate available Next.js port when needed. Reserve isolated TiDB Starter `dmp-architecture-test` / `dmp_architecture_test` for essential feasibility and final compatibility only, with verified free quota, zero spend and synthetic data. Stage 06 may evaluate a clean TiDB Production instance with complete business-data migration, fresh TMT Full Sync and tested backup/restore/rollback. Keep existing Production intact until separately authorized cutover and cleanup. [Stage 02 environment and procedure](TMT_CANONICAL_DATABASE_DESIGN.md#local-first-environment-and-tidb-evidence-gate).
+
 From Stage 01 onward, when the stage's acceptance criteria and required checks pass, automatically commit and push only to `refactor/tmt-architecture-replacement`. Verify the remote branch SHA equals the commit and local and remote `main` retain their respective pre-push HEADs. Reuse passing evidence for checks whose scope has not changed. If a required check fails, stop and report the blocker. Report changes, test results, commit SHA and remaining blockers, then wait for owner approval to start the next stage. Merge to `main`, deployment, Production modifications and legacy data deletion require separate explicit owner approval.
 
 | Stage | Entry / work | Exit evidence and blockers |
@@ -74,4 +76,4 @@ From Stage 01 onward, when the stage's acceptance criteria and required checks p
 | 06 — Production Cutover | Separate owner approval for preparation and deployment scope. Require a fresh backup and successful isolated restore rehearsal, TiDB headroom and transaction-limit evidence. Prepare without disrupting the active dataset and perform a fresh Full Sync against the upstream API. | Verify coverage, source version, mappings, all consumers, health and rollback before explicit owner approval to switch all consumers together. Roll back safely on failed cutover checks. No data deletion in this stage. |
 | 07 — Legacy Cleanup | Verify no reader, writer, job, route or fallback depends on the retired implementation. Archive old TMT data and evidence first. | Dependency, backup, restore and rollback gates plus separate owner approval before deleting data or removing obsolete tables/flags. Finish focused regression and reconcile docs. Preserve migration history and all historical documents. |
 
-**Next:** Owner review of Stage 01 before Stage 02. Storage selection, confirmed upstream expiry/cancellation/multi-value semantics, transaction and retention budgets, and the cutover rollback mechanism remain open.
+**Next:** Owner review of the Stage 02 ADR before Stage 03. Final transaction and retention budgets, independently restored backup, production-shaped Mapping workloads, upstream expiry/cancellation/multi-value semantics and cutover decisions remain open.

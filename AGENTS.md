@@ -22,6 +22,8 @@
 
 ตั้งแต่ Stage 01 เป็นต้นไป เมื่อ acceptance criteria และ checks ที่จำเป็นของ stage นั้นผ่าน ให้ commit และ push อัตโนมัติเฉพาะ `refactor/tmt-architecture-replacement` จากนั้นยืนยันว่า remote branch ตรงกับ commit และ HEAD ของ `main` ทั้งในเครื่องและบน remote ไม่เปลี่ยนจากค่าก่อน push. ใช้ผลตรวจที่ผ่านแล้วเมื่อ scope ยังตรงกัน. รายงานสิ่งที่เปลี่ยน ผลตรวจ SHA และ blocker ที่เหลือ. หาก check ที่จำเป็นไม่ผ่าน ให้หยุดและแจ้ง blocker. หยุดหลังจบแต่ละ stage เพื่อรออนุมัติก่อนเริ่ม stage ถัดไป. การอนุมัตินี้ไม่ครอบคลุม merge เข้า `main`, deploy, แก้ Production หรือลบข้อมูลเก่า ซึ่งต้องได้รับอนุมัติแยกจากเจ้าของ.
 
+งาน TMT Stage 02–05 ใช้ MySQL 8.4.3 ในเครื่องเป็นหลักที่ `127.0.0.1:3306/drug_master_platform_architecture_dev` หรือใช้ fixture แยกที่ยืนยัน ownership ได้. Laragon ใช้ port `8081` ตามเดิม ถ้าต้องเปิด Next.js ให้ใช้พอร์ตว่างแยก. ใช้ TiDB Cloud เฉพาะการวัด compatibility/feasibility ที่จำเป็นและ final verification บน instance ทดสอบ `dmp-architecture-test` / `dmp_architecture_test` หลังยืนยัน free quota และ spending limit `0`. ใช้เฉพาะข้อมูลสังเคราะห์ เก็บ credentials ใหม่ไว้นอก repo และห้ามเชื่อมต่อ Production. Stage 06 ประเมินทางเลือก clean TiDB Production แยก โดยการย้ายข้อมูล, cutover และ cleanup ต้องได้รับอนุมัติแยก.
+
 ---
 
 ## Ponytail: โหมด lazy senior dev
