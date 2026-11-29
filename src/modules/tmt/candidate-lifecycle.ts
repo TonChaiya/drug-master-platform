@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolConnection, RowDataPacket, ResultSetHeader } from "mysql2/promise";
-import { aggregateManifest, inspectLiveTmtDataset, inspectTmtDataset, latestRegNoConflictCount, versionedGpu764169Passed, versionedRegNoConflictDelta, versionedTmtInvariantIssues } from "@/modules/standards/dataset-release-mysql";
+import { aggregateManifest, inspectLiveTmtDataset, inspectTmtDataset, latestRegNoConflictCount, versionedGpu764169Passed, versionedRegNoConflictDelta, versionedRegNoConflictDigest, versionedTmtInvariantIssues } from "@/modules/standards/dataset-release-mysql";
 import type { DatasetManifest } from "@/modules/standards/dataset-release";
 import { CANONICAL_TMT_TABLES, TMT_TABLES } from "@/modules/standards/tmt-dataset-tables";
 import { candidateMatchesTmtPointer, isInitialTmtPointer, readTmtPointer, type TmtAssurance } from "./candidate-pointer";
@@ -12,6 +12,7 @@ import { partitionHistoricalWindows, TMT_HISTORY_START } from "./windows";
 import { assertTmtRetention, canonicalTmtManifest, readCandidateLayout, readMaterializedRoot, tmtCandidateSeal } from "./atomic-dataset";
 import { applyAtomicTmtDelta, revertAtomicTmtDelta } from "./atomic-publication";
 import { tmtAtomicPublicationEnabled, tmtPreparationTarget } from "./feature";
+import { archivedRegNoEvidence } from "./archived-regno-evidence";
 
 export async function tmtTransaction<T>(pool: Pool, work: (tx: PoolConnection) => Promise<T>): Promise<T> {
   const tx = await pool.getConnection();
@@ -53,9 +54,12 @@ export async function readCandidateInvariantReport(db: Pick<PoolConnection, "que
   return { failures, regno };
 }
 
-export async function checkCandidateInvariants(tx: Pick<PoolConnection, "query" | "execute">, id: string, baseId?: string) {
+export async function checkCandidateInvariants(tx: Pick<PoolConnection, "query" | "execute">, id: string, baseId?: string, archivedRegNoDigest?: string) {
   const report = await readCandidateInvariantReport(tx, id, baseId);
-  if (report.failures.length) throw new Error("TMT_CANDIDATE_INVARIANTS_FAILED");
+  const otherFailure = report.failures.some(({ name }) => name !== "latest_regno_conflicts");
+  const matchesArchive = archivedRegNoDigest !== undefined && !baseId && !otherFailure
+    && await versionedRegNoConflictDigest(tx, id) === archivedRegNoDigest;
+  if (archivedRegNoDigest ? !matchesArchive : report.failures.length > 0) throw new Error("TMT_CANDIDATE_INVARIANTS_FAILED");
   return report;
 }
 
@@ -150,6 +154,10 @@ export async function activateTmtDataset(pool: Pool, request: {
       })
         || job.version !== target.source_version || request.observedVersion !== job.version) throw new Error("TMT_CANDIDATE_VERSION_OR_BASE_CHANGED");
       const plan = candidatePlanSchema.parse(typeof job.plan === "string" ? JSON.parse(job.plan) : job.plan);
+      const archivedRegNo = atomic && layout?.kind === "full" ? archivedRegNoEvidence({
+        dataset_id: request.datasetId, base_dataset_id: job.base_dataset_id, base_generation: job.base_generation,
+        mode: job.mode, version: job.version,
+      }) : undefined;
       coverageThrough = plan[0].window.enddate;
       for (const checkpoint of plan) if (checkpoint.window.enddate > coverageThrough) coverageThrough = checkpoint.window.enddate;
       if (atomic) {
@@ -157,7 +165,7 @@ export async function activateTmtDataset(pool: Pool, request: {
           || tmtCandidateSeal({
             dataset_id: request.datasetId, base_dataset_id: job.base_dataset_id, base_generation: job.base_generation,
             version: job.version, mode: job.mode, next_step: job.next_step, plan: job.plan, checkpoint_results: job.checkpoint_results,
-          }, layout, target.content_hash, layout.patchHash) !== layout.sealHash) {
+          }, layout, target.content_hash, layout.patchHash, archivedRegNo) !== layout.sealHash) {
           throw new Error("TMT_CANDIDATE_SEAL_MISMATCH");
         }
         if (layout.kind === "full") {
@@ -173,7 +181,7 @@ export async function activateTmtDataset(pool: Pool, request: {
           publication = { root: root.id, ...applied };
         }
       }
-      assurance = job.mode === "incremental" && pointer.assurance === "validated_unverified" ? "validated_unverified" : "verified";
+      assurance = archivedRegNo || (job.mode === "incremental" && pointer.assurance === "validated_unverified") ? "validated_unverified" : "verified";
     }
     await verifyTmtManifest(tx, request.datasetId, target.content_hash, request.action === "bootstrap", layout ? CANONICAL_TMT_TABLES : TMT_TABLES);
     if (coverageThrough) await tx.execute(

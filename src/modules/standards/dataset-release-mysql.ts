@@ -211,7 +211,7 @@ export async function versionedTmtInvariantIssues(executor: Executor, datasetId:
   return Promise.all(checks);
 }
 
-export async function versionedRegNoConflictDelta(executor: Executor, baseId: string, candidateId: string) {
+async function readVersionedRegNoConflicts(executor: Executor, firstId: string, secondId: string) {
   const [rows] = await executor.execute<RowDataPacket[]>(
     `WITH latest AS (
        SELECT dataset_id,tpuid,MAX(change_date) AS change_date FROM tmt_dataset_regno
@@ -223,9 +223,9 @@ export async function versionedRegNoConflictDelta(executor: Executor, baseId: st
      )
      SELECT r.dataset_id,CAST(r.tpuid AS CHAR) AS tpuid,DATE_FORMAT(r.change_date,'%Y-%m-%d') AS change_date,r.normalized_regno,r.regno
      FROM conflicts c JOIN tmt_dataset_regno r ON r.dataset_id=c.dataset_id AND r.tpuid=c.tpuid AND r.change_date=c.change_date`,
-    [baseId, candidateId],
+    [firstId, secondId],
   );
-  const groups = (id: string) => {
+  return (id: string) => {
     const byTpu = new Map<string, { date: string; values: Set<string> }>();
     for (const row of rows) {
       if (row.dataset_id !== id) continue;
@@ -236,6 +236,19 @@ export async function versionedRegNoConflictDelta(executor: Executor, baseId: st
     }
     return byTpu;
   };
+}
+
+export async function versionedRegNoConflictDigest(executor: Executor, id: string) {
+  const groups = (await readVersionedRegNoConflicts(executor, id, id))(id);
+  const records = [...groups.keys()].sort().map((tpuid) => {
+    const group = groups.get(tpuid)!;
+    return [tpuid, group.date, [...group.values].sort()];
+  });
+  return createHash("sha256").update(JSON.stringify(records)).digest("hex");
+}
+
+export async function versionedRegNoConflictDelta(executor: Executor, baseId: string, candidateId: string) {
+  const groups = await readVersionedRegNoConflicts(executor, baseId, candidateId);
   const base = groups(baseId);
   const candidate = groups(candidateId);
   const added: string[] = [], modified: string[] = [];

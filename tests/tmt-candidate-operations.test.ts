@@ -14,12 +14,51 @@ import type { TmtSyncSource } from "@/modules/tmt/sync";
 import * as feature from "@/modules/tmt/feature";
 import { candidateMatchesTmtPointer } from "@/modules/tmt/candidate-pointer";
 import * as atomicDataset from "@/modules/tmt/atomic-dataset";
+import { archivedRegNoEvidence } from "@/modules/tmt/archived-regno-evidence";
 
 const NOW = new Date("2026-11-28T10:00:00Z");
 const PLAN = [{ endpoint: "tpu", window: { begindate: "2026-11-01", enddate: "2026-11-28" } }];
 const MANIFESTS = TMT_TABLES.map((t) => ({ tableName: t.targetTable, rowCount: 1, contentHash: "a".repeat(64) }));
 const HASH = aggregateManifest(MANIFESTS);
 const RESULT = { affectedRows: 1 };
+
+test("archived RegNo evidence is restricted to the specified Full candidate on the guarded preparation target", () => {
+  const candidateId = "05a78b7f-4493-43d0-945e-f001e78dcb72";
+  const job = { dataset_id: candidateId, base_dataset_id: candidateId, base_generation: 0, mode: "full", version: "20261116" };
+  const target = vi.spyOn(feature, "tmtPreparationTarget").mockReturnValue(false);
+  try {
+    assert.equal(archivedRegNoEvidence(job), undefined);
+    target.mockReturnValue(true);
+    assert.ok(archivedRegNoEvidence(job));
+    for (const change of [{dataset_id: "other"}, {base_dataset_id: "other"}, {base_generation: 1}, {mode: "incremental"}, {version: "20261117"}]) {
+      assert.equal(archivedRegNoEvidence({ ...job, ...change }), undefined);
+    }
+  } finally {
+    target.mockRestore();
+  }
+});
+
+test("archived Full RegNo validation requires the exact normalized groups and still rejects other invariants", async () => {
+  const rows = ["B", "A"].map((normalized_regno) => ({ dataset_id: "full", tpuid: "12", change_date: "2026-11-16", normalized_regno }));
+  let different = false;
+  let structural = false;
+  const db = { execute: async (sql: string) => {
+    if (sql.startsWith("WITH latest AS")) return [different ? [{ ...rows[0], normalized_regno: "C" }, rows[1]] : rows];
+    if (sql.includes("invariant_rows")) return [[{ total: Number(structural) }]];
+    if (sql.startsWith("SELECT gpuid")) return [[{ gpuid: 764169 }]];
+    if (sql.startsWith("SELECT level_name")) return [[{ level_name: "gpu" }]];
+    if (sql.startsWith("SELECT CAST(concept2")) return [[{ tmtid: "1" }]];
+    return [[{ total: 1, active_total: 1 }]];
+  } } as unknown as Pool;
+  const digest = createHash("sha256").update(JSON.stringify([["12", "2026-11-16", ["A", "B"]]])).digest("hex");
+  await assert.doesNotReject(checkCandidateInvariants(db, "full", undefined, digest));
+  await assert.rejects(checkCandidateInvariants(db, "full"), /TMT_CANDIDATE_INVARIANTS_FAILED/);
+  different = true;
+  await assert.rejects(checkCandidateInvariants(db, "full", undefined, digest), /TMT_CANDIDATE_INVARIANTS_FAILED/);
+  different = false;
+  structural = true;
+  await assert.rejects(checkCandidateInvariants(db, "full", undefined, digest), /TMT_CANDIDATE_INVARIANTS_FAILED/);
+});
 
 function fakeTarget(options: { noJob?: boolean; empty?: boolean; oldHistory?: boolean; expireAfterFetch?: boolean; loseFence?: boolean; changedBase?: boolean; acceptedRollback?: boolean; recoveryManifestsMatch?: boolean } = {}) {
   let job: Record<string, unknown> | null = options.noJob ? null : {

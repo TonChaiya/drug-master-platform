@@ -11,6 +11,7 @@ import type { TmtSyncSource } from "./sync";
 
 import { assertTmtRetention, canonicalTmtManifest, effectiveCandidateReader, readCandidateLayout, readMaterializedRoot, tmtCandidateSeal } from "./atomic-dataset";
 import { tmtAtomicPublicationEnabled, tmtPreparationTarget } from "./feature";
+import { archivedRegNoEvidence } from "./archived-regno-evidence";
 
 const MAX_STEP_ATTEMPTS = 4;
 const LEASE_SECONDS = 270;
@@ -395,11 +396,13 @@ export async function processTmtCandidateDelivery(pool: Pool, id: string, source
         const [dataset] = await tx.execute<RowDataPacket[]>("SELECT id FROM standard_datasets WHERE id=? AND source='TMT' AND state='writing' FOR UPDATE", [id]);
         if (dataset.length !== 1 || !checkpointsComplete(claim, plan)
           || step !== plan.length + tables.length) throw new Error("TMT_CANDIDATE_INCOMPLETE");
-        const report = await checkCandidateInvariants(candidateReader(tx), id, layout?.baseRootId ?? (claim.mode === "incremental" ? claim.base_dataset_id : undefined));
+        const archivedRegNo = recovering && layout?.kind === "full" ? archivedRegNoEvidence(claim) : undefined;
+        const report = await checkCandidateInvariants(candidateReader(tx), id,
+          layout?.baseRootId ?? (claim.mode === "incremental" ? claim.base_dataset_id : undefined), archivedRegNo?.conflictDigest);
         const hash = aggregateManifest(await storedCandidateManifests(tx, id, tables));
         if (layout) {
           const patchHash = layout.kind === "full" ? hash : await canonicalTmtManifest(tx, id);
-          const seal = tmtCandidateSeal(claim, layout, hash, patchHash);
+          const seal = tmtCandidateSeal(claim, layout, hash, patchHash, archivedRegNo);
           const [sealed] = await tx.execute<ResultSetHeader>(
             "UPDATE tmt_candidate_layouts SET patch_hash=?,seal_hash=? WHERE dataset_id=? AND patch_hash IS NULL AND seal_hash IS NULL",
             [patchHash, seal, id],
@@ -411,6 +414,7 @@ export async function processTmtCandidateDelivery(pool: Pool, id: string, source
         await auditCandidate(tx, claim.requested_by, id, "tmt.candidate_validated", {
           version: claim.version, manifestHash: hash, checkpoints: plan.length, revalidated: recovering,
           inheritedRegNoGroups: typeof report.regno === "number" ? 0 : report.regno.unchanged,
+          ...(archivedRegNo ? { archivedRegNo, assurance: "validated_unverified", inheritedRegNoGroups: report.regno } : {}),
         });
       });
       continued = false;

@@ -28,11 +28,12 @@ export async function readCandidateLayout(executor: Executor, id: string) {
 export function tmtCandidateSeal(job: {
   dataset_id: string; base_dataset_id: string; base_generation: number; version: string; mode: string;
   next_step: number; plan: unknown; checkpoint_results: unknown;
-}, layout: TmtCandidateLayout, manifestHash: string, patchHash: string) {
+}, layout: TmtCandidateLayout, manifestHash: string, patchHash: string, archivedRegNo?: object) {
   const decode = (value: unknown): unknown => typeof value === "string" ? JSON.parse(value) : value;
   return createHash("sha256").update(JSON.stringify([
     job.dataset_id, job.base_dataset_id, Number(job.base_generation), job.version, job.mode, Number(job.next_step),
     decode(job.plan), decode(job.checkpoint_results), layout.kind, layout.baseRootId, manifestHash, patchHash,
+    ...(archivedRegNo ? [archivedRegNo] : []),
   ])).digest("hex");
 }
 

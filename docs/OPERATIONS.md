@@ -634,6 +634,8 @@ The logical publication UUID and generation identify an operation. Content queri
 
 TPU images are requested by the signed-in user and served privately without caching. The client coalesces concurrent requests for the same TPU, limits the decoded upstream response to 16 MiB and sets an 18-second upstream deadline. The route serves only recognized raster data for the requested TPU with a 4,000,000-byte JSON cap, below the [Vercel response limit](https://vercel.com/docs/functions/limitations#request-body-size). Missing images and oversized or failed responses affect only the image section. Browser storage and database payload persistence are excluded.
 
+For the first Full candidate `05a78b7f-4493-43d0-945e-f001e78dcb72` only, use Admin validation-only recovery on the protected Stage 06 preparation target. Recovery rechecks the pinned version, completed checkpoint plan, all manifests, and structural and GPU invariants. The RegNo groups must match the verified source archive digest exactly. It reuses persisted checkpoints and retains all values. Approval and publication remain separate, with assurance capped at `validated_unverified`.
+
 Run the synthetic consumer integration with `TMT_ARCHITECTURE_LOCAL_FIXTURE=1 pnpm exec vitest run tests/tmt-atomic-mysql.test.ts` (set the variable in the current shell on Windows). That fixture accepts only the dedicated schema, verifies the server/version, checks migration hashes on reuse, and retains synthetic test data. Use the fixture only in an environment dedicated to the replacement branch.
 
 ### Stage 05 isolated verification checkpoint

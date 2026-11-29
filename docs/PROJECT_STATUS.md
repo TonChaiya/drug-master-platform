@@ -25,6 +25,7 @@
 
 - The v0.8.28 development checkpoint recorded Stage 05 as partially verified. [Stage 06 preparation](OPERATIONS.md#stage-06-preparation-checkpoint) initialized the new TiDB through 0022, transferred verified business records and [closed the three isolated execution gates](TMT_ISOLATED_VERIFICATION.md#confirmed-compatibility-fix-and-remaining-gates). The v0.8.29 protected deployment is enabled for owner-triggered first Full. Live candidate validation, approval and cutover remain pending.
 - Stage 06 preparation v0.8.30 records exhausted ImageList requests as incomplete optional checkpoints in Full and Incremental. The rest of validation and the on-demand image route retain their existing requirements.
+- Stage 06 preparation v0.8.31 supports validation-only recovery for Full candidate `05a78b7f-4493-43d0-945e-f001e78dcb72` at upstream `20261116`. Its 796 latest RegNo conflict groups matched archived baseline `7dbe9e39-6c19-4b1b-bf7f-3d7e98884305` by TPUID, date and normalized value set, with zero added, removed or modified. The preparation target, candidate identity and exact archived conflict digest gate this exception. The candidate seal and validation audit bind the archive evidence. Any later approval can publish only with `validated_unverified` assurance. Publication remains subject to owner approval.
 
 ## Production baseline before the v0.8.24 hotfix
 
