@@ -4,6 +4,7 @@ import { countFacilitylessUsers, countMisconfiguredAdmins, countPendingUsers, fa
 import { formatBangkok } from "@/modules/facilities/queries";
 import { readTmtCredentialStatus } from "@/modules/standards/tmt-credentials";
 import { readInstallerLink } from "@/modules/agent/installer-link";
+import { readCoffeeQrSource } from "@/modules/admin/coffee-qr";
 import { listTtmtOperationImports, readTmtOperations } from "@/modules/tmt/operations";
 import { withTmtConsumerRead } from "@/modules/tmt/consumer-read";
 import { facilityCondition, mappedPercent } from "@/modules/admin/condition";
@@ -12,6 +13,7 @@ import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
 import { IconDownload, IconLink } from "@/components/ui/icons";
 import { AgentInstallerPanel } from "./agent-installer-panel";
+import { CoffeeQrPanel } from "./coffee-qr-panel";
 import { FacilityAdminPanel } from "./facility-admin-panel";
 import { FacilityOverviewTable, type FacilityOverviewRow } from "./facility-overview-table";
 import { TmtApiPanel } from "./tmt-api-panel";
@@ -30,7 +32,7 @@ export default async function AdminPage() {
   }
   if (user.role !== "admin") redirect("/dashboard");
 
-  const [[summaries, tmtOperations], users, pending, misconfiguredAdmins, facilitylessUsers, tmtStatus, installerLink, ttmtImports] = await Promise.all([
+  const [[summaries, tmtOperations], users, pending, misconfiguredAdmins, facilitylessUsers, tmtStatus, installerLink, ttmtImports, coffeeQrSrc] = await Promise.all([
     withTmtConsumerRead((tmt, database, executor) => Promise.all([facilitySummaries(database, tmt), readTmtOperations(database, executor)])),
     listUsers(),
     countPendingUsers(),
@@ -39,6 +41,7 @@ export default async function AdminPage() {
     readTmtCredentialStatus(),
     readInstallerLink(),
     listTtmtOperationImports(),
+    readCoffeeQrSource(),
   ]);
   const tmtReadiness = tmtOperations.readiness;
 
@@ -114,6 +117,7 @@ export default async function AdminPage() {
         <a href="#admin-facilities">จัดการสถานบริการ</a>
         <a href="#admin-users">บัญชีผู้ใช้</a>
         <a href="#admin-agent">ตัวติดตั้ง Agent</a>
+        <a href="#admin-coffee-qr">QR เลี้ยงกาแฟ</a>
         <a href="#admin-tmt-api">ตั้งค่า TMT API</a>
         <a href="#admin-tmt-operations">ดำเนินงาน TMT</a>
         <a href="#admin-ttmt">นำเข้า TTMT</a>
@@ -184,6 +188,11 @@ export default async function AdminPage() {
           </CardBody>
         </Card>
       </div>
+
+      <Card id="admin-coffee-qr">
+        <CardHeader title="QR เลี้ยงกาแฟผู้พัฒนา" />
+        <CardBody><CoffeeQrPanel src={coffeeQrSrc} /></CardBody>
+      </Card>
 
       <Card id="admin-tmt-operations">
         <CardHeader

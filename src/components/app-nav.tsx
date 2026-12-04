@@ -1,10 +1,12 @@
 "use client";
 
 import type { Route } from "next";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { IconButton } from "@/components/ui/button";
+import { CoffeeQrDialog } from "@/components/coffee-qr-dialog";
 import { IconClose, IconMenu } from "@/components/ui/icons";
 import { cx } from "@/components/ui/cx";
 import { APP_VERSION } from "@/lib/app-version";
@@ -38,13 +40,18 @@ export function AppShell({
   sections,
   topbar,
   children,
+  coffeeQrSrc,
+  accountAction,
 }: {
   sections: NavSection[];
   topbar: ReactNode;
   children: ReactNode;
+  coffeeQrSrc?: string | null;
+  accountAction?: ReactNode;
 }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
+  const [coffeeOpen, setCoffeeOpen] = useState(false);
   const close = () => setOpen(false);
 
   // A drawer covering the page must not leave the page scrolling underneath it.
@@ -127,6 +134,35 @@ export function AppShell({
             </div>
           ))}
         </nav>
+        {coffeeQrSrc ? (
+          <div className="shrink-0 border-t border-border p-2.5">
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              className="flex w-full items-center gap-2.5 rounded-md p-1.5 text-left hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-primary-600"
+              onClick={() => setCoffeeOpen(true)}
+            >
+              <Image
+                src={coffeeQrSrc}
+                alt=""
+                width={56}
+                height={56}
+                unoptimized
+                className="size-14 shrink-0 rounded border border-border bg-white object-contain p-1"
+              />
+              <span className="min-w-0">
+                <span className="block text-xs font-semibold text-slate-900">เลี้ยงกาแฟผู้พัฒนา</span>
+                <span className="mt-0.5 block text-xxs text-slate-500">ขอบคุณที่ใช้ระบบบริการ</span>
+              </span>
+            </button>
+            <CoffeeQrDialog src={coffeeQrSrc} open={coffeeOpen} onClose={() => setCoffeeOpen(false)} />
+          </div>
+        ) : null}
+        {accountAction ? (
+          <div className={cx("shrink-0 px-3 pb-3", !coffeeQrSrc && "border-t border-border pt-2.5")}>
+            {accountAction}
+          </div>
+        ) : null}
       </aside>
 
       <header className="sticky top-0 z-20 flex min-h-14 min-w-0 items-center gap-2 border-b border-border bg-canvas/85 px-3 py-2 backdrop-blur-md sm:gap-3 sm:px-5">
