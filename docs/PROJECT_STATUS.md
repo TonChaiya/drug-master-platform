@@ -17,6 +17,10 @@
 - Active TMT `20261116`, Generation 1, dataset `05a78b7f-4493-43d0-945e-f001e78dcb72`, remains `validated_unverified`. Combined Dataset Release is OFF. Final parity preserved both user accounts, 3 facilities, 177 mappings, 558 catalog rows, 9,654 TTMT products and all 291 original audit rows alongside the 15 preparation audit rows. Login activity timestamps and the old maintenance control are operational differences.
 - Stage 06 directly verified public health HTTP 200, database healthy, TLS required, login page and access guards. Authenticated page rendering was pending a fresh login at that checkpoint. Queue configuration was retained and no sync was started at cutover. The old system was kept under maintenance for rollback. See the [cutover record](OPERATIONS.md#stage-06-production-cutover).
 
+## Development checkpoint — v0.9.0
+
+- The development branch adds a PromptPay QR in the navigation and on the responsive login page, plus a LINE support link and an Admin workflow to replace or clear the QR. Clearing it hides the coffee action in both places. Logout is below the sidebar QR and remains available when the QR is hidden. The feature uses the existing settings table, and Production remains at v0.8.36.
+
 ## TMT Architecture Replacement checkpoint
 
 - Stage 07 non-destructive preparation on `refactor/tmt-stage07-baseline` adds the local MySQL fresh-install baseline. Isolated MySQL 8.4.3 verified 72 tables, 774 columns and all 22 original migration journal hashes against historical replay. No application runtime or Production change. [Retirement inventory](TMT_LEGACY_RETIREMENT.md) awaits separate approval. [Retention, restore and live Incremental follow-up](OPERATIONS.md#post-cutover-recovery-and-incremental-readiness) remains open.

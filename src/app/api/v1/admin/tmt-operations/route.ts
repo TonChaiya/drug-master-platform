@@ -13,10 +13,10 @@ import { dbPool } from "@/db/client";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(request?: Request) {
+export async function GET(request: Request) {
   const admin = await requireAdmin();
   if (!admin.ok) return admin.response;
-  const candidate = request ? new URL(request.url).searchParams.get("candidateDiagnostics") : null;
+  const candidate = new URL(request.url).searchParams.get("candidateDiagnostics");
   if (candidate !== null) {
     if (!z.string().uuid().safeParse(candidate).success) return apiJson({ ok: false, errorCode: "INVALID_INPUT" }, 400);
     const report = await readFailedCandidateDiagnostics(dbPool(), candidate);

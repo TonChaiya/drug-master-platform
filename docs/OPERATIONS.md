@@ -212,6 +212,8 @@ python -m venv .venv
 
 ### Authentication และ authorization
 
+- รูป QR เลี้ยงกาแฟแสดงได้ทั้งหน้าเข้าสู่ระบบและใต้เมนูหลังเข้าสู่ระบบ. ผู้ดูแลระบบเปลี่ยนหรือลบได้ใน `/admin#admin-coffee-qr`. รูปที่อัปโหลดเก็บใน `app_settings`. เมื่อลบรูป ระบบซ่อนส่วนเลี้ยงกาแฟทั้งสองตำแหน่ง รวมถึงรูปตั้งต้น. รองรับ JPG, PNG และ WebP แบบภาพนิ่ง ขนาดไฟล์ไม่เกิน 2 MB.
+
 - password hash ใช้ Node `scrypt` พร้อม parameter/version ฝังใน hash **ห้าม fallback เป็น SHA/MD5**
 - rate-limit login/signup/enrollment และบันทึก failed attempts โดยไม่เปิดเผยว่าบัญชีมีจริงหรือไม่
 - public rate limit ใช้ fixed-window counter ร่วมใน `rate_limit_buckets`: login 15/5 นาที, signup 5/30 นาที และ Agent enrollment 10/10 นาที ต่อ HMAC ของ IP

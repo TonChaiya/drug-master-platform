@@ -15,6 +15,7 @@ import {
 import { resolveEffectiveFacility } from "@/lib/authorization/effective-facility";
 import { listActiveFacilities } from "@/modules/facilities/queries";
 import { currentUser } from "@/modules/auth/session";
+import { readCoffeeQrSource } from "@/modules/admin/coffee-qr";
 import { LogoutButton } from "./dashboard/logout-button";
 
 /**
@@ -48,11 +49,14 @@ export default async function DashboardLayout({ children }: { children: React.Re
   const facility = await resolveEffectiveFacility(user);
   const facilities = user.role === "admin" ? await listActiveFacilities() : [];
   const isAdmin = user.role === "admin";
+  const coffeeQrSrc = await readCoffeeQrSource();
 
   return (
     <ToastProvider>
       <AppShell
         sections={isAdmin ? [...SECTIONS, ADMIN_SECTION] : SECTIONS}
+        coffeeQrSrc={coffeeQrSrc}
+        accountAction={<LogoutButton />}
         topbar={
           <>
             {isAdmin ? (
@@ -79,7 +83,6 @@ export default async function DashboardLayout({ children }: { children: React.Re
               >
                 {user.fullName.trim().slice(0, 2)}
               </span>
-              <LogoutButton />
             </div>
           </>
         }

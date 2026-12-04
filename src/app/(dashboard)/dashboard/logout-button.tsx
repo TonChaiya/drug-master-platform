@@ -12,9 +12,9 @@ export function LogoutButton() {
   return (
     <Button
       size="sm"
+      fullWidth
       loading={busy}
       icon={<IconLogout size={13} />}
-      // The label is hidden below `sm`, so the button needs a name of its own.
       aria-label="ออกจากระบบ"
       onClick={async () => {
         setBusy(true);
@@ -23,8 +23,7 @@ export function LogoutButton() {
         router.refresh();
       }}
     >
-      {/* The icon carries it on a narrow screen, where the topbar is tight. */}
-      <span className="hidden sm:inline">ออกจากระบบ</span>
+      ออกจากระบบ
     </Button>
   );
 }

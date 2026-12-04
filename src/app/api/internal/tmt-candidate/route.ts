@@ -10,7 +10,7 @@ const payload = z.object({ id: z.string().uuid() }).strict();
 
 // Deployed with a private Vercel queue trigger. The SDK retrieves the delivery
 // from Vercel with project OIDC; it never takes a job from arbitrary JSON.
-export const POST = candidateQueueCallback(async (message) => {
+const handleDelivery = candidateQueueCallback(async (message) => {
   const parsed = payload.safeParse(message);
   if (!parsed.success || !tmtCandidateControlsEnabled()) return;
   const { pool, source } = await candidateRuntime();
@@ -21,3 +21,7 @@ export const POST = candidateQueueCallback(async (message) => {
     ? { acknowledge: true }
     : { afterSeconds: Math.min(120, 15 * meta.deliveryCount) },
 });
+
+export function POST(request: Request) {
+  return handleDelivery(request);
+}

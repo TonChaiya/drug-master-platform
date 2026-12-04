@@ -102,7 +102,7 @@ test("candidate mutation rejects a cross-origin submission before resolving cred
 
 test("non-admin is denied before current TMT status or TTMT import work", async () => {
   mocks.admin.mockResolvedValue({ ok: false, response: new Response(JSON.stringify({ ok: false }), { status: 403 }) });
-  const getResponse = await getTmtOperations();
+  const getResponse = await getTmtOperations(new Request("http://localhost/api/v1/admin/tmt-operations"));
   const form = new FormData();
   form.set("version", "20261001");
   form.set("file", new Blob(["fixture"]), "masterttmt.xls");
@@ -120,7 +120,7 @@ test("admin can read bounded current TMT operation status and history", async ()
     runs: [{ id: "run-1", tmtVersion: "20261102", mode: "full", status: "succeeded", receivedRows: 10, writtenRows: 9, warningsCount: 1, errorCode: null, startedAt: "2026-11-01T00:00:00.000Z", finishedAt: "2026-11-01T01:00:00.000Z" }],
     checkpoints: [{ endpoint: "tpu", windowBegin: "2013-01-01", windowEnd: "2013-12-31", status: "succeeded", receivedRows: 10, writtenRows: 9, attemptCount: 1, errorCode: null, startedAt: null, finishedAt: null }],
   });
-  const response = await getTmtOperations();
+  const response = await getTmtOperations(new Request("http://localhost/api/v1/admin/tmt-operations"));
   const body = await response.json() as { ok: boolean; operations: { runs: Array<{ id: string }>; checkpoints: Array<{ endpoint: string }> } };
   assert.equal(response.status, 200);
   assert.equal(body.ok, true);
